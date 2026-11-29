@@ -6,6 +6,7 @@
 #include <memory>
 #include "PluginHost.h"
 #include "Mp3Writer.h"
+#include "Midi.h"
 
 using namespace juce;
 
@@ -116,6 +117,15 @@ struct Track
     std::atomic<uint32> color { 0 };                   // color de la pista (ARGB); 0 = el color por defecto
     std::atomic<int> uiHeight { 96 };                  // alto de la pista en pantalla (lo elige el usuario)
 
+    // Pista MIDI: items con notas (piano roll) que tocan un instrumento VST (primer plugin que acepta MIDI) y/o el sampler propio
+    std::atomic<bool> isMidi { false };
+    std::vector<std::unique_ptr<MidiItem>> midiItems;  // solo se cambia con el lock del Engine
+    Sampler sampler;
+    MidiMessageCollector preview;                      // notas de prueba (teclado del piano roll), de la interfaz al audio
+    bool midiWasPlaying = false;                       // solo hilo de audio: para apagar las notas al parar
+    std::atomic<int> scaleRoot { 0 }, scaleType { 0 }; // escala del piano roll (tonalidad 0 = C; tipo 0 = cromática)
+    std::atomic<bool> scaleLock { false };             // fijar la escala: las notas se ajustan a ella
+
     // Input FX: efectos que se aplican a la entrada de la tarjeta ANTES de grabar (la grabación sale con ellos)
     std::vector<std::unique_ptr<AudioPluginInstance>> inputPlugins;
     std::atomic<bool> monitor { false };               // escuchar la entrada (con Input FX) mientras la pista está armada
@@ -186,6 +196,162 @@ public:
         tracks.push_back (std::move (t));
         rebuildBusOrder();
         return raw;
+    }
+
+    // ------------------------- Pistas MIDI -------------------------
+    Track* addMidiTrack (const String& name)
+    {
+        auto* t = addTrack (name);
+        t->sampler.prepare (sampleRate);
+        t->preview.reset (sampleRate);
+        t->isMidi = true;
+        return t;
+    }
+
+    double samplesPerBeat() const { return 60.0 / jmax (1.0, bpm.load()) * sampleRate; }
+
+    // Cambios en notas / sampler desde la interfaz: se hacen con el lock tomado
+    void editMidi (const std::function<void()>& fn)
+    {
+        const SpinLock::ScopedLockType sl (lock);
+        fn();
+    }
+
+    MidiItem* attachMidiItem (Track& t, std::unique_ptr<MidiItem> it)
+    {
+        auto* raw = it.get();
+        const SpinLock::ScopedLockType sl (lock);
+        t.midiItems.push_back (std::move (it));
+        return raw;
+    }
+
+    MidiItem* addMidiItem (Track& t, int64 startSample, double lenBeats)
+    {
+        auto it = std::make_unique<MidiItem>();
+        it->startSample = jmax<int64> (0, startSample);
+        it->lenBeats = jmax (1.0, lenBeats);
+        return attachMidiItem (t, std::move (it));
+    }
+
+    // Copia del item colocada justo después del original
+    MidiItem* duplicateMidiItem (Track& t, const MidiItem* src)
+    {
+        auto it = std::make_unique<MidiItem>();
+        it->name = src->name;
+        it->lenBeats = src->lenBeats.load();
+        it->startSample = src->startSample.load() + (int64) (src->lenBeats.load() * samplesPerBeat());
+        it->notes = src->notes;
+        return attachMidiItem (t, std::move (it));
+    }
+
+    void removeMidiItem (Track& t, MidiItem* it)
+    {
+        std::unique_ptr<MidiItem> dead;
+        {
+            const SpinLock::ScopedLockType sl (lock);
+            for (size_t i = 0; i < t.midiItems.size(); ++i)
+                if (t.midiItems[i].get() == it)
+                {
+                    dead = std::move (t.midiItems[i]);
+                    t.midiItems.erase (t.midiItems.begin() + (long) i);
+                    break;
+                }
+        }
+    }
+
+    bool hasMidiItem (Track* t, const MidiItem* it) const
+    {
+        if (t == nullptr || ! hasTrack (t)) return false;
+        for (auto& x : t->midiItems) if (x.get() == it) return true;
+        return false;
+    }
+
+    // Suena una nota de prueba (tecla del piano roll) por el instrumento / sampler de la pista
+    void previewNote (Track& t, int note, bool on, int vel = 100)
+    {
+        auto m = on ? MidiMessage::noteOn (1, note, (uint8) jlimit (1, 127, vel)) : MidiMessage::noteOff (1, note);
+        m.setTimeStamp (Time::getMillisecondCounterHiRes() * 0.001);
+        t.preview.addMessageToQueue (m);
+    }
+
+    // --- sampler de la pista ---
+    std::unique_ptr<SamplerSound> loadSamplerSound (const File& f)
+    {
+        auto c = loadClip (f);
+        if (c == nullptr) return nullptr;
+        auto s = std::make_unique<SamplerSound>();
+        s->name = f.getFileNameWithoutExtension();
+        s->file = f;
+        s->audio = std::move (c->audio);
+        return s;
+    }
+
+    bool samplerSetKey (Track& t, const File& f)
+    {
+        auto s = loadSamplerSound (f);
+        if (s == nullptr) return false;
+        std::unique_ptr<SamplerSound> old;
+        {
+            const SpinLock::ScopedLockType sl (lock);
+            t.sampler.allOff();
+            old = std::move (t.sampler.keySound);
+            t.sampler.keySound = std::move (s);
+        }
+        return true;
+    }
+
+    void samplerClearKey (Track& t)
+    {
+        std::unique_ptr<SamplerSound> old;
+        const SpinLock::ScopedLockType sl (lock);
+        t.sampler.allOff();
+        old = std::move (t.sampler.keySound);
+    }
+
+    void samplerSetRoot (Track& t, int root)
+    {
+        const SpinLock::ScopedLockType sl (lock);
+        t.sampler.rootNote = jlimit (0, 127, root);
+    }
+
+    bool samplerSetPad (Track& t, int note, const File& f)
+    {
+        auto s = loadSamplerSound (f);
+        if (s == nullptr) return false;
+        std::unique_ptr<SamplerSound> old;
+        {
+            const SpinLock::ScopedLockType sl (lock);
+            t.sampler.allOff();
+            auto& slot = t.sampler.pads[jlimit (0, 127, note)];
+            old = std::move (slot);
+            slot = std::move (s);
+        }
+        return true;
+    }
+
+    void samplerRemovePad (Track& t, int note)
+    {
+        std::unique_ptr<SamplerSound> old;
+        const SpinLock::ScopedLockType sl (lock);
+        t.sampler.allOff();
+        auto it = t.sampler.pads.find (note);
+        if (it != t.sampler.pads.end()) { old = std::move (it->second); t.sampler.pads.erase (it); }
+    }
+
+    void samplerMovePad (Track& t, int from, int to)
+    {
+        to = jlimit (0, 127, to);
+        if (from == to) return;
+        std::unique_ptr<SamplerSound> old;
+        const SpinLock::ScopedLockType sl (lock);
+        t.sampler.allOff();
+        auto it = t.sampler.pads.find (from);
+        if (it == t.sampler.pads.end()) return;
+        auto snd = std::move (it->second);
+        t.sampler.pads.erase (it);
+        auto& slot = t.sampler.pads[to];
+        old = std::move (slot);
+        slot = std::move (snd);
     }
 
     void removeTrack (Track* t)
@@ -856,9 +1022,14 @@ public:
         }
 
         int64 end = 0;
+        const double spb = samplesPerBeat();
         for (auto& t : tracks)
+        {
             for (auto& c : t->clips)
                 end = jmax (end, c->startSample.load() + (int64) c->audio.getNumSamples());
+            for (auto& mi : t->midiItems)
+                end = jmax (end, mi->startSample.load() + (int64) (mi->lenBeats.load() * spb));
+        }
         a = 0;
         b = end + (int64) (2.0 * sampleRate);       // 2 s de cola para reverbs y delays
         return end > 0;
@@ -937,6 +1108,8 @@ public:
                 bool hasAudio = t->isBus.load();
                 for (auto& c : t->clips)
                     if (c->startSample.load() < s1 && c->startSample.load() + c->audio.getNumSamples() > s0) hasAudio = true;
+                for (auto& mi : t->midiItems)
+                    if (mi->startSample.load() < s1 && mi->startSample.load() + (int64) (mi->lenBeats.load() * samplesPerBeat()) > s0) hasAudio = true;
                 if (! hasAudio) continue;
 
                 const String nm = base + "_" + File::createLegalFileName (t->name);
@@ -1658,6 +1831,40 @@ public:
             te->setAttribute ("input", t->inputChannel.load());
             te->setAttribute ("monitor", t->monitor.load());
             te->setAttribute ("bus", t->isBus.load());
+            if (t->isMidi.load())
+            {
+                te->setAttribute ("midi", true);
+                te->setAttribute ("scaleRoot", t->scaleRoot.load());
+                te->setAttribute ("scaleType", t->scaleType.load());
+                te->setAttribute ("scaleLock", t->scaleLock.load());
+
+                for (auto& mi : t->midiItems)
+                {
+                    auto* me = te->createNewChildElement ("MIDIITEM");
+                    me->setAttribute ("name", mi->name);
+                    me->setAttribute ("start", String (mi->startSample.load()));
+                    me->setAttribute ("beats", mi->lenBeats.load());
+                    for (auto& nt : mi->notes)
+                    {
+                        auto* ne = me->createNewChildElement ("N");
+                        ne->setAttribute ("s", nt.start);
+                        ne->setAttribute ("l", nt.len);
+                        ne->setAttribute ("n", nt.note);
+                        ne->setAttribute ("v", nt.vel);
+                    }
+                }
+
+                auto* se = te->createNewChildElement ("SAMPLER");
+                se->setAttribute ("root", t->sampler.rootNote);
+                if (t->sampler.keySound != nullptr) se->setAttribute ("key", t->sampler.keySound->file.getFullPathName());
+                for (auto& kv : t->sampler.pads)
+                    if (kv.second != nullptr)
+                    {
+                        auto* pe = se->createNewChildElement ("PAD");
+                        pe->setAttribute ("note", kv.first);
+                        pe->setAttribute ("file", kv.second->file.getFullPathName());
+                    }
+            }
             te->setAttribute ("out", indexOf (t->outputBus.load()));
             for (auto& sd : t->sends)
             {
@@ -1840,6 +2047,43 @@ public:
             t->armed = te->getBoolAttribute ("armed");
             t->inputChannel = te->getIntAttribute ("input", 0);
 
+            if (te->getBoolAttribute ("midi"))
+            {
+                t->sampler.prepare (sampleRate);
+                t->preview.reset (sampleRate);
+                t->scaleRoot = jlimit (0, 11, te->getIntAttribute ("scaleRoot", 0));
+                t->scaleType = jlimit (0, (int) MidiScale::names().size() - 1, te->getIntAttribute ("scaleType", 0));
+                t->scaleLock = te->getBoolAttribute ("scaleLock", false);
+
+                for (auto* me : te->getChildWithTagNameIterator ("MIDIITEM"))
+                {
+                    auto mi = std::make_unique<MidiItem>();
+                    mi->name = me->getStringAttribute ("name", "MIDI");
+                    mi->startSample = me->getStringAttribute ("start").getLargeIntValue();
+                    mi->lenBeats = jmax (1.0, me->getDoubleAttribute ("beats", 4.0));
+                    for (auto* ne : me->getChildWithTagNameIterator ("N"))
+                    {
+                        MidiNoteEv nt;
+                        nt.start = ne->getDoubleAttribute ("s");
+                        nt.len = jmax (0.03, ne->getDoubleAttribute ("l", 1.0));
+                        nt.note = jlimit (0, 127, ne->getIntAttribute ("n", 60));
+                        nt.vel = jlimit (1, 127, ne->getIntAttribute ("v", 100));
+                        mi->notes.push_back (nt);
+                    }
+                    attachMidiItem (*t, std::move (mi));
+                }
+
+                if (auto* se = te->getChildByName ("SAMPLER"))
+                {
+                    samplerSetRoot (*t, se->getIntAttribute ("root", 60));
+                    const File kf (se->getStringAttribute ("key"));
+                    if (kf != File() && ! samplerSetKey (*t, kf)) ++missing;
+                    for (auto* pe : se->getChildWithTagNameIterator ("PAD"))
+                        if (! samplerSetPad (*t, pe->getIntAttribute ("note", 36), File (pe->getStringAttribute ("file")))) ++missing;
+                }
+                t->isMidi = true;
+            }
+
             for (auto* ce : te->getChildWithTagNameIterator ("CLIP"))
             {
                 if (auto c = loadClip (File (ce->getStringAttribute ("file"))))
@@ -2010,6 +2254,8 @@ public:
         {
             t->buf.setSize (8, maxBlock);
             t->inBuf.setSize (8, maxBlock);
+            t->sampler.prepare (sr);
+            t->preview.reset (sr);
             for (auto& p : t->plugins)
             {
                 p->setRateAndBufferSizeDetails (sr, maxBlock);
@@ -2231,6 +2477,39 @@ public:
                         mixClipFx (*c, b, lS, len1, n - len1);
                 }
 
+            // Pista MIDI: las notas de sus items van al instrumento VST (primer plugin que acepta MIDI) y al sampler de la pista
+            int instIdx = -1;
+            if (! bus && t->isMidi.load())
+            {
+                midiBlock.clear();
+                t->preview.removeNextBlockOfMessages (midiBlock, n);
+                if (isPlaying)
+                {
+                    t->midiWasPlaying = true;
+                    gatherMidi (*t, pos, 0, len1, midiBlock);
+                    if (useLoop && len1 < n)
+                    {
+                        midiBlock.addEvent (MidiMessage::allNotesOff (1), len1);      // el bucle vuelve al inicio: se cortan las notas
+                        gatherMidi (*t, lS, len1, n - len1, midiBlock);
+                    }
+                }
+                else if (t->midiWasPlaying)
+                {
+                    t->midiWasPlaying = false;
+                    midiBlock.addEvent (MidiMessage::allNotesOff (1), 0);
+                }
+
+                midiForSampler = midiBlock;                   // el plugin puede cambiar su copia; el sampler usa la suya
+                for (size_t k = 0; k < t->plugins.size(); ++k)
+                    if (t->plugins[k]->acceptsMidi()) { instIdx = (int) k; break; }
+                if (instIdx >= 0)
+                {
+                    auto* ip = t->plugins[(size_t) instIdx].get();
+                    processPluginMidi (*ip, b, n, isBypassed (t->envs, ip, pos) || isOff (t->fxOff, ip), midiBlock);
+                }
+                t->sampler.process (b, n, midiForSampler);
+            }
+
             // Entrada de la tarjeta -> Input FX -> grabación (y monitor). Solo se procesa si hace falta.
             if (! bus && t->armed.load() && in != nullptr && numIn > 0
                 && ((isRec && t->writer != nullptr) || t->monitor.load()))
@@ -2280,8 +2559,14 @@ public:
                 else if (e->target == envMute) envMuted = v >= 0.5f;
             }
 
-            for (auto& p : t->plugins)
-                processPlugin (*p, b, n, isBypassed (t->envs, p.get(), pos) || isOff (t->fxOff, p.get()));
+            {
+                int k = 0;
+                for (auto& p : t->plugins)
+                {
+                    if (k++ == instIdx) continue;                // el instrumento ya sonó arriba
+                    processPlugin (*p, b, n, isBypassed (t->envs, p.get(), pos) || isOff (t->fxOff, p.get()));
+                }
+            }
 
             const bool silent = t->mute.load() || envMuted || (! bus && anySolo && ! t->solo.load());
             const float g = silent ? 0.0f : t->gain.load() * envGain;
@@ -2613,6 +2898,47 @@ private:
                 return e->valueAt (pos) >= 0.5f;
         return false;
     }
+
+    // Igual que processPlugin, pero entregando notas MIDI (instrumentos VST)
+    void processPluginMidi (AudioPluginInstance& p, AudioBuffer<float>& b, int n, bool bypassed, MidiBuffer& m)
+    {
+        const int nc = jmin (8, jmax (2, p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()));
+        for (int c = 2; c < nc; ++c) b.clear (c, 0, n);
+        AudioBuffer<float> view (b.getArrayOfWritePointers(), nc, n);
+
+        if (bypassed) { midi.clear(); p.processBlockBypassed (view, midi); }
+        else          p.processBlock (view, m);
+    }
+
+    // Notas de los items de una pista que empiezan o terminan en [pos, pos+n); sus posiciones en el bloque = dstOff + ...
+    void gatherMidi (Track& t, int64 pos, int dstOff, int n, MidiBuffer& out) const
+    {
+        if (n <= 0) return;
+        const double spb = samplesPerBeat();
+        const int64 end = pos + n;
+
+        for (auto& it : t.midiItems)
+        {
+            const int64 is = it->startSample.load();
+            const int64 ie = is + (int64) (it->lenBeats.load() * spb);
+            if (ie <= pos || is >= end) continue;
+
+            for (auto& nt : it->notes)
+            {
+                const int64 on = is + (int64) (nt.start * spb);
+                if (on >= ie) continue;
+                int64 off = jmin (ie, is + (int64) ((nt.start + nt.len) * spb));
+                off = jmax (on + 2, off - 1);                  // la nota siguiente igual puede empezar justo donde ésta acaba
+
+                if (on >= pos && on < end)
+                    out.addEvent (MidiMessage::noteOn (1, nt.note, (uint8) jlimit (1, 127, nt.vel)), dstOff + (int) (on - pos));
+                if (off >= pos && off < end)
+                    out.addEvent (MidiMessage::noteOff (1, nt.note), dstOff + (int) (off - pos));
+            }
+        }
+    }
+
+    MidiBuffer midiBlock, midiForSampler;                 // trabajo del hilo de audio (pistas MIDI)
 
     void processPlugin (AudioPluginInstance& p, AudioBuffer<float>& b, int n, bool bypassed)
     {

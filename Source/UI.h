@@ -221,6 +221,9 @@ struct RowOwner
     virtual void marqueeDrag (Point<int> screenPos) = 0;
     virtual void marqueeEnd() = 0;
     virtual void setLoopFromClip (Clip&) = 0;
+    virtual void openPianoRoll (Track&, MidiItem&) = 0;   // piano roll de un item MIDI
+    virtual void openSampler (Track&) = 0;                // sonido / drum pack de una pista MIDI
+    virtual void midiItemRemoved (MidiItem*) = 0;         // se va a borrar un item MIDI (cerrar su piano roll)
     virtual void showClipFx (Track&, Clip&) = 0;        // ventana de FX propios del audio (clip)
     virtual void applyFxToClip (Track&, Clip&) = 0;     // pasa el clip por los efectos de su pista y lo reemplaza
     virtual void toggleLoop() = 0;
@@ -754,6 +757,21 @@ public:
         btnMon.setTooltip (T ("Escuchar tu voz con los Input FX mientras la pista está armada (usa audífonos para evitar acople)"));
         btnMon.onClick = [this] { track.monitor = btnMon.getToggleState(); };
 
+        btnSound.setButtonText (T ("Sonido"));
+        btnSound.setTooltip (T ("Sonido de la pista MIDI: carga un sonido de tus librerías o un drum pack y asigna sonidos a las notas"));
+        btnSound.onClick = [this] { owner.openSampler (track); };
+        addChildComponent (btnSound);
+
+        if (track.isMidi.load())   // pista MIDI: no graba audio de la tarjeta
+        {
+            btnInFx.setVisible (false);
+            btnMon.setVisible (false);
+            btnArm.setVisible (false);
+            inputBox.setVisible (false);
+            btnSound.setVisible (true);
+            btnFx.setTooltip (T ("Aquí cargas tu instrumento VST (el primero que acepte MIDI suena con las notas) y efectos"));
+        }
+
         if (track.isBus.load())   // un bus no graba ni tiene solo (sí tiene envíos hacia otros buses)
         {
             btnInFx.setVisible (false);
@@ -871,11 +889,20 @@ public:
     void resized() override
     {
         const bool roomy = baseH() >= 90;       // en pistas bajas se ocultan fader, pan y Input FX
-        vol.setVisible (roomy); pan.setVisible (roomy); btnInFx.setVisible (roomy); btnMon.setVisible (roomy);
+        const bool midiTr = track.isMidi.load();
+        vol.setVisible (roomy); pan.setVisible (roomy); btnInFx.setVisible (roomy && ! midiTr); btnMon.setVisible (roomy && ! midiTr);
         nameLabel.setBounds (6, 4, 128, 22);
         btnSend.setBounds (138, 4, 50, 22);
         btnAuto.setBounds (192, 4, 52, 22);
-        if (track.isBus.load())      // un bus no tiene Solo, Armar ni entrada: los botones van juntos, sin huecos
+        if (midiTr)                  // pista MIDI: M S FX X + botón Sonido
+        {
+            btnMute.setBounds (6, 30, 32, 24);
+            btnSolo.setBounds (42, 30, 32, 24);
+            btnFx.setBounds (78, 30, 40, 24);
+            btnDel.setBounds (122, 30, 32, 24);
+            btnSound.setBounds (158, 30, 86, 24);
+        }
+        else if (track.isBus.load())      // un bus no tiene Solo, Armar ni entrada: los botones van juntos, sin huecos
         {
             btnMute.setBounds (6, 30, 32, 24);
             btnFx.setBounds (42, 30, 48, 24);
@@ -1064,6 +1091,39 @@ public:
             g.drawRect (r);
         }
 
+        for (auto& mi : track.midiItems)       // items MIDI (pista MIDI)
+        {
+            const auto r = midiItemRect (*mi);
+            if (! r.intersects (visible)) continue;
+
+            g.setColour (mi.get() == selMidi ? Theme::get().accent.withAlpha (0.92f)
+                         : (track.color.load() != 0 ? trackColour().darker (0.35f) : Colour (0xff2f6b5b)));
+            g.fillRect (r);
+
+            if (! mi->notes.empty())
+            {
+                int lo = 127, hi = 0;
+                for (auto& n : mi->notes) { lo = jmin (lo, n.note); hi = jmax (hi, n.note); }
+                const int span = jmax (12, hi - lo + 1);
+                const int top = r.getY() + 16, hgt = jmax (6, r.getHeight() - 20);
+                const double pxBeat = (double) r.getWidth() / jmax (1.0, mi->lenBeats.load());
+                g.setColour (Colours::white.withAlpha (0.9f));
+                for (auto& n : mi->notes)
+                {
+                    const int nx = r.getX() + (int) (n.start * pxBeat);
+                    const int nw = jmax (2, (int) (n.len * pxBeat));
+                    const int ny = top + (int) ((double) (hi - n.note) / (double) span * (double) hgt);
+                    g.fillRect (nx, ny, jmax (1, jmin (nw, r.getRight() - nx)), jmax (2, hgt / span));
+                }
+            }
+
+            g.setColour (Colours::white);
+            g.setFont (12.0f);
+            g.drawText (mi->name, r.getX() + 4, r.getY() + 1, jmax (10, r.getWidth() - 8), 14, Justification::left, true);
+            g.setColour (Colours::black.withAlpha (0.6f));
+            g.drawRect (r);
+        }
+
         lanes.paint (g, baseH(), getWidth(), pps, true);    // curvas y puntos encima de todo
 
         g.setColour (Colours::black);
@@ -1111,6 +1171,8 @@ public:
             else { headerDrag = true; headerMoved = false; }      // clic en la cabecera: arrastra para cambiar de lugar
             return;
         }
+
+        if (track.isMidi.load()) { midiMouseDown (e); return; }
 
         auto* c = clipAt (e.x);
 
@@ -1243,6 +1305,7 @@ public:
 
     void mouseDrag (const MouseEvent& e) override
     {
+        if (midiDragItem != nullptr) { midiMouseDrag (e); return; }
         if (altClip != nullptr)
         {
             if (e.getDistanceFromDragStart() < 6) return;
@@ -1334,6 +1397,12 @@ public:
 
     void mouseDoubleClick (const MouseEvent& e) override
     {
+        if (track.isMidi.load() && e.x >= ui::headerW && e.y < baseH() && ! onGrip (e))
+        {
+            if (auto* mi = midiItemAt (e.x, e.y)) owner.openPianoRoll (track, *mi);       // doble clic en un item: piano roll
+            else newMidiItem (owner.snapSample (sampleAt (e.x)), 4.0);                    // doble clic en vacío: item nuevo
+            return;
+        }
         if (onGrip (e)) { track.uiHeight = 96; resized(); owner.clipsChanged(); }
         else if (auto* kc = knobAt (e))
         {
@@ -1356,6 +1425,7 @@ public:
             repaint();
             return;
         }
+        if (midiDown) { midiDown = false; midiDragItem = nullptr; owner.clipsChanged(); repaint(); return; }
         if (altClip != nullptr) { altClip = nullptr; return; }
         if (gainClip != nullptr) { gainClip = nullptr; eng.undoEnd(); repaint(); return; }
         if (resizing) { resizing = false; return; }
@@ -1456,6 +1526,111 @@ private:
         b.setClickingTogglesState (true);
         b.setColour (TextButton::buttonOnColourId, onColour);
         addAndMakeVisible (b);
+    }
+
+    // ----------------------------- pista MIDI -----------------------------
+    Rectangle<int> midiItemRect (const MidiItem& m) const
+    {
+        const double pps = owner.pps();
+        const double startSec = (double) m.startSample.load() / eng.sampleRate;
+        const double lenSec = m.lenBeats.load() * owner.beatSeconds();
+        return { ui::headerW + (int) (startSec * pps), 4, jmax (6, (int) (lenSec * pps)), baseH() - 8 };
+    }
+
+    MidiItem* midiItemAt (int x, int y) const
+    {
+        for (auto it = track.midiItems.rbegin(); it != track.midiItems.rend(); ++it)
+            if (midiItemRect (**it).contains (x, y)) return it->get();
+        return nullptr;
+    }
+
+    void newMidiItem (int64 at, double beats)
+    {
+        auto* ni = eng.addMidiItem (track, at, beats);
+        ni->name = "MIDI " + String ((int) track.midiItems.size());
+        selMidi = ni;
+        owner.clipsChanged();
+        owner.openPianoRoll (track, *ni);
+        repaint();
+    }
+
+    void midiMouseDown (const MouseEvent& e)
+    {
+        auto* mi = midiItemAt (e.x, e.y);
+        selMidi = mi;
+        owner.setSelected (nullptr, nullptr);
+        midiDragItem = nullptr;
+        midiDown = false;
+
+        if (e.mods.isPopupMenu()) { showMidiMenu (mi, owner.snapSample (sampleAt (e.x))); repaint(); return; }
+        if (mi == nullptr) { owner.setCursorFromX (e.x); repaint(); return; }
+
+        const auto r = midiItemRect (*mi);
+        midiResize = e.x >= r.getRight() - 7 && r.getWidth() > 24;
+        midiGrab = sampleAt (e.x) - mi->startSample.load();
+        midiDragItem = mi;
+        midiDown = true;
+        repaint();
+    }
+
+    void midiMouseDrag (const MouseEvent& e)
+    {
+        auto* mi = midiDragItem;
+        if (mi == nullptr || ! eng.hasMidiItem (&track, mi)) { midiDragItem = nullptr; return; }
+        if (midiResize)
+        {
+            const double beats = (double) (sampleAt (e.x) - mi->startSample.load()) / eng.samplesPerBeat();
+            mi->lenBeats = jmax (1.0, std::round (beats));
+        }
+        else
+        {
+            mi->startSample = owner.snapSample (jmax<int64> (0, sampleAt (e.x) - midiGrab));
+        }
+        repaint();
+    }
+
+    void showMidiMenu (MidiItem* mi, int64 at)
+    {
+        PopupMenu m;
+        if (mi != nullptr)
+        {
+            m.addItem (1, T ("Abrir piano roll (doble clic)"));
+            m.addItem (2, T ("Duplicar item"));
+            m.addItem (3, T ("Eliminar item"));
+            m.addSeparator();
+        }
+        m.addItem (10, T ("Nuevo item MIDI aquí (1 compás)"));
+        m.addItem (11, T ("Nuevo item MIDI aquí (2 compases)"));
+        m.addItem (12, T ("Nuevo item MIDI aquí (4 compases)"));
+        m.addSeparator();
+        m.addItem (20, T ("Sonido / drum pack de esta pista..."));
+        m.addItem (21, T ("Instrumento VST y efectos (FX)..."));
+
+        SafePointer<TrackRow> sp (this);
+        m.showMenuAsync (PopupMenu::Options(), [sp, mi, at] (int r)
+        {
+            auto* self = sp.getComponent();
+            if (self == nullptr || r == 0) return;
+            const bool ok = mi != nullptr && self->eng.hasMidiItem (&self->track, mi);
+
+            if (r == 1 && ok) self->owner.openPianoRoll (self->track, *mi);
+            else if (r == 2 && ok)
+            {
+                self->selMidi = self->eng.duplicateMidiItem (self->track, mi);
+                self->owner.clipsChanged();
+            }
+            else if (r == 3 && ok)
+            {
+                self->owner.midiItemRemoved (mi);
+                if (self->selMidi == mi) self->selMidi = nullptr;
+                self->eng.removeMidiItem (self->track, mi);
+                self->owner.clipsChanged();
+            }
+            else if (r >= 10 && r <= 12) self->newMidiItem (at, r == 10 ? 4.0 : (r == 11 ? 8.0 : 16.0));
+            else if (r == 20) self->owner.openSampler (self->track);
+            else if (r == 21) self->owner.showFxMenu (self->track);
+            self->repaint();
+        });
     }
 
     int64 sampleAt (int x) const
@@ -1578,7 +1753,7 @@ private:
     RowOwner& owner;
 
     Label nameLabel;
-    TextButton btnMute, btnSolo, btnArm, btnFx, btnDel, btnSend, btnAuto, btnInFx, btnMon;
+    TextButton btnMute, btnSolo, btnArm, btnFx, btnDel, btnSend, btnAuto, btnInFx, btnMon, btnSound;
     bool lastHasInFx = false;
     Slider vol, pan;
     ComboBox inputBox;
@@ -1588,6 +1763,10 @@ private:
     static constexpr double fadeSecs[6] = { 0.0, 0.25, 0.5, 1.0, 2.0, 4.0 };
 
     Clip* dragClip = nullptr;
+    MidiItem* selMidi = nullptr;         // pista MIDI: item seleccionado
+    MidiItem* midiDragItem = nullptr;
+    bool midiDown = false, midiResize = false;
+    int64 midiGrab = 0;
     Clip* altClip = nullptr;      // Alt + clic izquierdo: arrastre hacia afuera / sustituir
     bool emptyDown = false, emptyMoved = false, groupDrag = false;   // cuadro de selección / mover grupo
     int emptyX = 0;
@@ -2477,6 +2656,8 @@ private:
     Viewport vp;
 };
 
+#include "PianoRoll.h"
+
 // ---------------------------------------------------------------------------
 // Ventana de exportar (WAV / MP3, calidad, destino, rango, Master o pistas por separado)
 // ---------------------------------------------------------------------------
@@ -2889,6 +3070,7 @@ class AddTrackArea : public Component
 {
 public:
     std::function<void (bool isBus)> onAdd;
+    std::function<void()> onAddMidi;
 
     AddTrackArea() { setMouseCursor (MouseCursor::PointingHandCursor); }
 
@@ -2923,12 +3105,14 @@ public:
         PopupMenu m;
         m.addItem (1, T ("Pista normal (audio)"));
         m.addItem (2, T ("Bus (recibe envíos y pistas)"));
+        m.addItem (3, T ("Pista MIDI (piano roll, instrumentos VST, sampler)"));
 
         SafePointer<AddTrackArea> sp (this);
         m.showMenuAsync (PopupMenu::Options().withTargetComponent (this), [sp] (int r)
         {
-            if (sp.getComponent() != nullptr && r != 0 && sp->onAdd)
-                sp->onAdd (r == 2);
+            if (sp.getComponent() == nullptr || r == 0) return;
+            if (r == 3) { if (sp->onAddMidi) sp->onAddMidi(); return; }
+            if (sp->onAdd) sp->onAdd (r == 2);
         });
     }
 
@@ -3371,6 +3555,7 @@ public:
         mk (bRec,  "Rec",  [this] { doRecord(); });
         mk (bAdd,  T ("+ Pista"), [this] { addNewTrack (false); });
         mk (bAddBus, T ("+ Bus de envío"), [this] { addNewTrack (true); });
+        mk (bAddMidi, T ("+ Pista MIDI"), [this] { addNewMidiTrack(); });
         mk (bMixer, "Mezclador", [this] { showMixer(); });
         mk (bImport, "Importar", [this] { importAudio(); });
         mk (bZoomOut, "-", [this] { setZoom (pxPerSec / 1.25); });
@@ -3474,6 +3659,7 @@ public:
         addAndMakeVisible (bottomBar);
         addChildComponent (dropOverlay);       // encima del timeline; solo se ve mientras se arrastran archivos
         addArea.onAdd = [this] (bool isBus) { addNewTrack (isBus); };
+        addArea.onAddMidi = [this] { addNewMidiTrack(); };
         content.addAndMakeVisible (addArea);
         content.addAndMakeVisible (masterRow);
         content.addAndMakeVisible (selOverlay);
@@ -3590,6 +3776,37 @@ public:
     void marqueeEnd() override { marquee.setRect ({}); }      // la selección se queda marcada en naranja
 
     // Pasa el clip por los efectos de la pista (ej. tu afinador) y reemplaza el audio sin afinar por el resultado.
+    void openPianoRoll (Track& t, MidiItem& m) override
+    {
+        pianoWindow.reset();
+        pianoItem = &m;
+        SafePointer<MainComponent> sp (this);
+        auto* panel = new PianoRollPanel (engine, t, m,
+            [sp] { if (auto* s = sp.getComponent()) { if (s->engine.playing) s->doStop(); else s->engine.play(); } },
+            [sp] { if (auto* s = sp.getComponent()) { s->repaintRows(); } });
+        pianoWindow = std::make_unique<EnvelopeWindow> (T ("Piano roll - ") + t.name + " / " + m.name, panel, [sp]
+        {
+            MessageManager::callAsync ([sp] { if (auto* s = sp.getComponent()) { s->pianoWindow.reset(); s->pianoItem = nullptr; } });
+        });
+        pianoWindow->setAlwaysOnTop (false);
+    }
+
+    void openSampler (Track& t) override
+    {
+        samplerWindow.reset();
+        SafePointer<MainComponent> sp (this);
+        samplerWindow = std::make_unique<EnvelopeWindow> (T ("Sonido - ") + t.name, new SamplerPanel (engine, t), [sp]
+        {
+            MessageManager::callAsync ([sp] { if (auto* s = sp.getComponent()) s->samplerWindow.reset(); });
+        });
+        samplerWindow->setAlwaysOnTop (false);
+    }
+
+    void midiItemRemoved (MidiItem* m) override
+    {
+        if (pianoItem == m) { pianoWindow.reset(); pianoItem = nullptr; }
+    }
+
     void showClipFx (Track&, Clip& c) override
     {
         openFxChain (&engine.clipFx (c));
@@ -3698,6 +3915,20 @@ public:
         });
     }
 
+    void addNewMidiTrack()
+    {
+        int n = 1;
+        for (auto& t : engine.tracks) if (t->isMidi.load()) ++n;
+        addTrackRow (engine.addMidiTrack ("MIDI " + String (n)));
+        layoutContent();
+        if (! rows.empty())
+        {
+            auto& rw = *rows.back();
+            viewport.setViewPosition (viewport.getViewPositionX(), jmax (0, rw.getY() - 40));
+            rw.beginRename();
+        }
+    }
+
     void addNewTrack (bool isBus)
     {
         if (isBus)
@@ -3743,6 +3974,7 @@ public:
     {
         envWindow.reset();
         fxWindow.reset();
+        pianoWindow.reset(); pianoItem = nullptr; samplerWindow.reset();
         closeWindowsFor (t);
         for (size_t i = 0; i < rows.size(); ++i)
             if (&rows[i]->getTrack() == &t)
@@ -3786,14 +4018,22 @@ public:
         PopupMenu m, vst, js;
         auto types = engine.host.list.getTypes();
 
-        std::map<String, PopupMenu> byVendor;
+        std::map<String, PopupMenu> byVendor, byVendorInst;
         for (int i = 0; i < types.size(); ++i)
-            if (! types[i].isInstrument)
-                byVendor[types[i].manufacturerName].addItem (1000 + i, types[i].name);
+        {
+            auto& dst = types[i].isInstrument ? byVendorInst : byVendor;
+            dst[types[i].manufacturerName].addItem (1000 + i, types[i].name);
+        }
         for (auto& kv : byVendor)
             vst.addSubMenu (kv.first.isEmpty() ? String ("Otros") : kv.first, kv.second);
         if (byVendor.empty())
             vst.addItem (1, T ("(primero pulsa 'Escanear plugins')"), false);
+
+        PopupMenu inst;
+        for (auto& kv : byVendorInst)
+            inst.addSubMenu (kv.first.isEmpty() ? String ("Otros") : kv.first, kv.second);
+        if (byVendorInst.empty())
+            inst.addItem (2, T ("(no hay instrumentos VST3 analizados)"), false);
 
         js.addItem (400, T ("Cargar archivo .jsfx..."));
         js.addItem (401, T ("Elegir carpeta de JSFX..."));
@@ -3811,6 +4051,7 @@ public:
         }
 
         m.addSubMenu ("VST3", vst);
+        m.addSubMenu (T ("VST3 Instrumentos (para pistas MIDI)"), inst);
         m.addSubMenu ("JSFX", js);
 
         SafePointer<MainComponent> sp (this);
@@ -4201,9 +4442,9 @@ public:
         bLoop.setBounds (bar2.removeFromLeft (60));
         bar2.removeFromLeft (10);
 
-        for (auto* b : { &bAdd, &bAddBus, &bMixer, &bImport, &bZoomOut, &bZoomIn })
+        for (auto* b : { &bAdd, &bAddBus, &bAddMidi, &bMixer, &bImport, &bZoomOut, &bZoomIn })
         {
-            b->setBounds (bar2.removeFromLeft ((b == &bZoomOut || b == &bZoomIn) ? 34 : (b == &bAddBus ? 112 : 76)));
+            b->setBounds (bar2.removeFromLeft ((b == &bZoomOut || b == &bZoomIn) ? 34 : (b == &bAddBus ? 112 : (b == &bAddMidi ? 100 : 76))));
             bar2.removeFromLeft (3);
         }
 
@@ -4412,8 +4653,12 @@ private:
     {
         int64 maxEnd = 0;
         for (auto& t : engine.tracks)
+        {
             for (auto& c : t->clips)
                 maxEnd = jmax (maxEnd, c->startSample.load() + c->audio.getNumSamples());
+            for (auto& mi : t->midiItems)
+                maxEnd = jmax (maxEnd, mi->startSample.load() + (int64) (mi->lenBeats.load() * engine.samplesPerBeat()));
+        }
 
         const double secs = jmax ((double) maxEnd / engine.sampleRate + 30.0,
                                   (viewport.getWidth() - ui::headerW) / pxPerSec);
@@ -4640,6 +4885,7 @@ private:
             if (self == nullptr || r != 1) return;
             self->envWindow.reset();
             self->fxWindow.reset();
+            self->pianoWindow.reset(); self->pianoItem = nullptr; self->samplerWindow.reset();
             self->windows.clear();
             self->rows.clear();
             self->engine.newProject();
@@ -4942,6 +5188,7 @@ private:
 
             envWindow.reset();
             fxWindow.reset();
+            pianoWindow.reset(); pianoItem = nullptr; samplerWindow.reset();
             windows.clear();
             rows.clear();
             String err;
@@ -5112,6 +5359,8 @@ private:
     Engine engine;                                       // se destruye al final
     std::vector<std::unique_ptr<PluginWindow>> windows;
     bool busyApply = false;
+    std::unique_ptr<EnvelopeWindow> pianoWindow, samplerWindow;     // piano roll y sampler de las pistas MIDI
+    MidiItem* pianoItem = nullptr;
     std::vector<std::unique_ptr<TrackRow>> rows;
 
     std::unique_ptr<EnvelopeWindow> envWindow;           // panel de envolventes abierto (si hay)
@@ -5135,7 +5384,7 @@ private:
     DropOverlay dropOverlay;
     bool wasPlaying = false;
 
-    TextButton bHome, bPlay, bStop, bRec, bAdd, bAddBus, bMixer, bImport, bZoomOut, bZoomIn, bAudio, bScan, bReport, bOpen, bSave;
+    TextButton bHome, bPlay, bStop, bRec, bAdd, bAddBus, bAddMidi, bMixer, bImport, bZoomOut, bZoomIn, bAudio, bScan, bReport, bOpen, bSave;
     TextButton bSelect, bHand, bCut, bLoop, bMasterFx, bExport, bTheme;
     Label timeLabel, bpmLabel, gridLabel, statusLabel;
     Slider master, bpmSlider;
