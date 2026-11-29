@@ -788,6 +788,8 @@ public:
     Track& getTrack() { return track; }
     bool resizing = false, headerDrag = false, headerMoved = false;
     Clip* gainClip = nullptr;         // clip cuya perilla de volumen se arrastra
+    Clip* pitchClip = nullptr;        // clip cuya perilla de tono se arrastra
+    float pitchStart = 0.0f, pitchDrag = 0.0f;
     double gainStartDb = 0.0;
     int resizeStartH = 96;
 
@@ -796,24 +798,32 @@ public:
 
     // Perilla de volumen de cada clip (como en Reaper): arrastra arriba/abajo; doble clic = 0 dB
     static constexpr int knobD = 14;
-    Rectangle<int> knobRect (const Clip& c) const
+    // which: 0 = volumen, 1 = tono (la perilla de tono va a la derecha de la de volumen)
+    Rectangle<int> knobRect (const Clip& c, int which = 0) const
     {
         const int x0 = ui::headerW + (int) ((double) c.startSample.load() / eng.sampleRate * owner.pps());
         const int w = (int) ((double) c.audio.getNumSamples() / eng.sampleRate * owner.pps());
-        if (w < 70) return {};
-        return { x0 + 12, 4 + 1, knobD, knobD };
+        if (w < (which == 0 ? 70 : 100)) return {};
+        return { x0 + 12 + which * (knobD + 4), 4 + 1, knobD, knobD };
     }
 
-    Clip* knobAt (const MouseEvent& e) const
+    Clip* knobAt (const MouseEvent& e, int* which = nullptr) const
     {
         if (e.y > 22) return nullptr;
         for (auto& c : track.clips)
-        {
-            auto k = knobRect (*c);
-            if (! k.isEmpty() && k.expanded (3).contains (e.getPosition())) return c.get();
-        }
+            for (int k = 0; k < 2; ++k)
+            {
+                auto kr = knobRect (*c, k);
+                if (! kr.isEmpty() && kr.expanded (3).contains (e.getPosition()))
+                {
+                    if (which != nullptr) *which = k;
+                    return c.get();
+                }
+            }
         return nullptr;
     }
+
+    float shownPitch (const Clip& c) const { return &c == pitchClip ? pitchDrag : c.pitch.load(); }
 
     static double clipDb (const Clip& c)
     {
@@ -1052,13 +1062,31 @@ public:
                 g.drawLine (ctr.x, ctr.y, ctr.x + std::sin (ang) * 5.0f, ctr.y - std::cos (ang) * 5.0f, 1.6f);
             }
 
+            // perilla de tono del clip
+            const auto pr = knobRect (*c, 1);
+            const float sp = shownPitch (*c);
+            if (! pr.isEmpty())
+            {
+                const auto pf = pr.toFloat();
+                g.setColour (Colour (0xff1b1b1b));
+                g.fillEllipse (pf);
+                g.setColour (std::abs (sp) > 0.004f ? Colour (0xff4fc3f7) : Colours::white.withAlpha (0.85f));
+                g.drawEllipse (pf.reduced (0.5f), 1.2f);
+                const double pn = jlimit (0.0, 1.0, ((double) sp + 12.0) / 24.0);
+                const float pa = (float) ((pn - 0.5) * 1.5 * MathConstants<double>::pi);
+                const auto pc = pf.getCentre();
+                g.drawLine (pc.x, pc.y, pc.x + std::sin (pa) * 5.0f, pc.y - std::cos (pa) * 5.0f, 1.6f);
+            }
+
             String label = c->name;
             if (! kr.isEmpty() && std::abs (c->gain.load() - 1.0f) > 0.001f)
                 label << (c->gain.load() <= 0.0f ? String (" · -inf dB") : String (" · ") + String (clipDb (*c), 1) + " dB");
+            if (! pr.isEmpty() && std::abs (sp) > 0.004f)
+                label << " · " << (sp > 0 ? "+" : "") << String (sp, 2) << " st";
 
             g.setColour (Colours::white);
             g.setFont (12.0f);
-            const int textX = r.getX() + (kr.isEmpty() ? 14 : 14 + knobD + 4);
+            const int textX = r.getX() + (kr.isEmpty() ? 14 : (pr.isEmpty() ? 14 + knobD + 4 : 14 + 2 * (knobD + 4)));
             g.drawText (label, textX, r.getY() + 1, jmax (10, r.getRight() - textX - 14), 14, Justification::left, true);
             g.setColour (Colours::black.withAlpha (0.6f));
             g.drawRect (r);
@@ -1116,8 +1144,16 @@ public:
 
         // perilla de volumen del clip: arrastrar arriba / abajo
         if (! e.mods.isPopupMenu())
-            if (auto* kc = knobAt (e))
+            if (int wk = 0; auto* kc = knobAt (e, &wk))
             {
+                if (wk == 1)
+                {
+                    pitchClip = kc;                    // tono: se calcula al soltar
+                    pitchStart = kc->pitch.load();
+                    pitchDrag = pitchStart;
+                    owner.setSelected (&track, kc);
+                    return;
+                }
                 eng.undoBegin();                       // Ctrl+Z deshace el cambio de volumen
                 gainClip = kc;
                 gainStartDb = clipDb (*kc);
@@ -1261,6 +1297,15 @@ public:
             owner.trackDragMove (track, e.getScreenY());
             return;
         }
+        if (pitchClip != nullptr)
+        {
+            double v = (double) pitchStart - e.getDistanceFromDragStartY() * (e.mods.isShiftDown() ? 0.01 : 0.1);
+            v = jlimit (-12.0, 12.0, v);
+            if (! e.mods.isShiftDown()) v = std::round (v);          // sin Shift: semitonos enteros; con Shift: cents
+            pitchDrag = (float) v;
+            repaint();
+            return;
+        }
         if (gainClip != nullptr)
         {
             const double db = jlimit (-60.0, 12.0, gainStartDb - e.getDistanceFromDragStartY() * 0.25);
@@ -1335,11 +1380,18 @@ public:
     void mouseDoubleClick (const MouseEvent& e) override
     {
         if (onGrip (e)) { track.uiHeight = 96; resized(); owner.clipsChanged(); }
-        else if (auto* kc = knobAt (e))
+        else if (int wk = 0; auto* kc = knobAt (e, &wk))
         {
-            eng.undoBegin();
-            kc->gain = 1.0f;
-            eng.undoEnd();
+            if (wk == 1)
+            {
+                eng.setClipPitch (kc, 0.0f);
+            }
+            else
+            {
+                eng.undoBegin();
+                kc->gain = 1.0f;
+                eng.undoEnd();
+            }
             repaint();
         }
         else lanes.resetGrip (e, baseH());
@@ -1357,6 +1409,20 @@ public:
             return;
         }
         if (altClip != nullptr) { altClip = nullptr; return; }
+        if (pitchClip != nullptr)
+        {
+            auto* pc = pitchClip;
+            const float v = pitchDrag;
+            pitchClip = nullptr;
+            if (ownsClip (pc) && std::abs (v - pc->pitch.load()) > 0.0001f)
+            {
+                setMouseCursor (MouseCursor::WaitCursor);
+                eng.setClipPitch (pc, v);
+                setMouseCursor (MouseCursor::NormalCursor);
+            }
+            repaint();
+            return;
+        }
         if (gainClip != nullptr) { gainClip = nullptr; eng.undoEnd(); repaint(); return; }
         if (resizing) { resizing = false; return; }
         if (rightDown)

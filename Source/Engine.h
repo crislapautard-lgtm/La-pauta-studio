@@ -25,6 +25,13 @@ struct Clip
     std::atomic<int> fadeInSamples { 0 };     // duración del fade in (0 = sin fade)
     std::atomic<int> fadeOutSamples { 0 };    // duración del fade out (0 = sin fade)
     std::atomic<float> gain { 1.0f };         // volumen del clip (perilla del clip), 1.0 = 0 dB
+    std::atomic<float> pitch { 0.0f };        // tono en semitonos (con decimales = cents); 0 = sin cambio
+    AudioBuffer<float> shifted;               // audio ya cambiado de tono (misma duración que 'audio'); vacío si pitch == 0
+    // audio que realmente suena: el cambiado de tono si existe y es válido, si no el original
+    const AudioBuffer<float>& playAudio() const
+    {
+        return (shifted.getNumSamples() == audio.getNumSamples() && shifted.getNumChannels() == 2) ? shifted : audio;
+    }
     std::unique_ptr<AudioThumbnail> thumb;
 };
 
@@ -456,6 +463,129 @@ public:
         busOrder = std::move (order);
     }
 
+    // ------------------------- Cambio de tono (WSOLA) -----------------------
+    // Cambia el tono de 'in' (2 canales) 'semis' semitonos SIN cambiar la duración:
+    // 1) estira el audio por r = 2^(semis/12) con WSOLA (conserva el tono) y 2) lo remuestrea de vuelta a la duración original.
+    static AudioBuffer<float> pitchShiftBuffer (const AudioBuffer<float>& in, double semis, double sr)
+    {
+        const int N = in.getNumSamples();
+        if (N < 64 || std::abs (semis) < 0.001) return AudioBuffer<float> (in);
+
+        const double r = std::pow (2.0, semis / 12.0);
+        int win = 1;
+        while (win < (int) (sr * 0.046)) win <<= 1;          // ~46 ms (2048 a 44.1 kHz)
+        const int Hs = win / 2;
+        const double Ha = (double) Hs / r;
+        const int tol = win / 4;
+        const int M = (int) std::ceil ((double) N * r) + win * 2;
+
+        // mono para buscar el mejor encaje, y versión diezmada x4 para que sea rápido
+        std::vector<float> mono ((size_t) N + (size_t) win * 4, 0.0f);
+        for (int i = 0; i < N; ++i) mono[(size_t) i] = 0.5f * (in.getSample (0, i) + in.getSample (1, i));
+        const int D = 4;
+        const int ND = (int) (mono.size() / D);
+        std::vector<float> dec ((size_t) ND, 0.0f);
+        for (int i = 0; i < ND; ++i)
+        {
+            float a = 0.0f;
+            for (int k = 0; k < D; ++k) a += mono[(size_t) (i * D + k)];
+            dec[(size_t) i] = a / (float) D;
+        }
+
+        std::vector<float> hann ((size_t) win);
+        for (int i = 0; i < win; ++i) hann[(size_t) i] = 0.5f - 0.5f * std::cos (MathConstants<float>::twoPi * (float) i / (float) win);
+
+        AudioBuffer<float> st (2, M);
+        st.clear();
+
+        auto score = [&] (const std::vector<float>& v, int stride, int cand, int ref, int len)
+        {
+            double xy = 0.0, yy = 1e-9;
+            for (int j = 0; j < len; j += stride)
+            {
+                const float a = v[(size_t) (cand + j)], b = v[(size_t) (ref + j)];
+                xy += (double) a * b; yy += (double) a * a;
+            }
+            return xy / std::sqrt (yy);
+        };
+
+        int prev = 0;                                  // inicio del trozo anterior en la entrada
+        for (int k = 0;; ++k)
+        {
+            const int outPos = k * Hs;
+            if (outPos + win > M) break;
+            int nominal = (int) std::llround ((double) k * Ha);
+            if (nominal >= N) break;
+
+            int pos = nominal;
+            if (k > 0)
+            {
+                const int ref = prev + Hs;              // continuación natural del trozo anterior
+                if (ref + Hs < N)
+                {
+                    // búsqueda gruesa en la señal diezmada
+                    double best = -1e30; int bestD = 0;
+                    const int refD = ref / D, lenD = Hs / D;
+                    for (int d = -tol / D; d <= tol / D; ++d)
+                    {
+                        const int cD = (nominal + d * D) / D;
+                        if (cD < 0 || cD + lenD >= ND || refD + lenD >= ND) continue;
+                        const double sc = score (dec, 1, cD, refD, lenD);
+                        if (sc > best) { best = sc; bestD = d * D; }
+                    }
+                    // afinado en la señal completa
+                    double best2 = -1e30; int bestF = bestD;
+                    for (int d = bestD - D; d <= bestD + D; ++d)
+                    {
+                        const int c = nominal + d;
+                        if (c < 0 || c + Hs >= (int) mono.size() || ref + Hs >= (int) mono.size()) continue;
+                        const double sc = score (mono, 2, c, ref, Hs);
+                        if (sc > best2) { best2 = sc; bestF = d; }
+                    }
+                    pos = nominal + bestF;
+                }
+            }
+            pos = jlimit (0, jmax (0, N - 1), pos);
+            prev = pos;
+
+            const int avail = jmin (win, N - pos);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* src = in.getReadPointer (ch) + pos;
+                float* dst = st.getWritePointer (ch) + outPos;
+                for (int i = 0; i < avail; ++i) dst[i] += src[i] * hann[(size_t) i];
+            }
+        }
+
+        // remuestrea a la duración original: lee r muestras del estirado por cada una de salida
+        AudioBuffer<float> out (2, N);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            LagrangeInterpolator li;
+            li.process (r, st.getReadPointer (ch), out.getWritePointer (ch), N);
+        }
+        return out;
+    }
+
+    // Aplica (o quita) el tono del clip: recalcula el audio cambiado y lo cambia por el anterior sin cortar el sonido.
+    // Se calcula en este hilo (el de la interfaz); en clips muy largos puede tardar un instante.
+    void setClipPitch (Clip* c, float semis)
+    {
+        if (c == nullptr) return;
+        semis = jlimit (-24.0f, 24.0f, semis);
+        if (std::abs (semis) < 0.005f)
+        {
+            const SpinLock::ScopedLockType sl (lock);
+            c->pitch = 0.0f;
+            c->shifted.setSize (0, 0);
+            return;
+        }
+        AudioBuffer<float> res = pitchShiftBuffer (c->audio, (double) semis, sampleRate);
+        const SpinLock::ScopedLockType sl (lock);
+        c->shifted = std::move (res);
+        c->pitch = semis;
+    }
+
     // ------------------------------ Clips ----------------------------------
     std::unique_ptr<Clip> makeClip (const String& name, const File& f, AudioBuffer<float> data, int64 start)
     {
@@ -545,6 +675,7 @@ public:
         nc->fadeInSamples  = f0 == off ? jmin (c->fadeInSamples.load(), newLen) : 0;
         nc->fadeOutSamples = f1 == off + total ? jmin (c->fadeOutSamples.load(), newLen) : 0;
         nc->gain = c->gain.load();
+        if (c->pitch.load() != 0.0f) setClipPitch (nc.get(), c->pitch.load());      // se vuelve a calcular para el nuevo tramo
         Clip* result = nc.get();
 
         std::unique_ptr<Clip> dead;
@@ -1064,7 +1195,7 @@ public:
             const int avail = jmax (0, jmin (m, n - pos));
             if (avail > 0)
                 for (int ch = 0; ch < 2; ++ch)
-                    work.copyFrom (ch, 0, c->audio, ch, pos, avail);
+                    work.copyFrom (ch, 0, c->playAudio(), ch, pos, avail);
 
             blockPos = start + pos;                // los afinadores ven la posición real del clip en el proyecto
             blockPlaying = true;
@@ -1188,6 +1319,8 @@ public:
         nc->fadeInSamples = c->fadeInSamples.load();
         nc->fadeOutSamples = c->fadeOutSamples.load();
         nc->gain = c->gain.load();
+        nc->pitch = c->pitch.load();
+        if (c->shifted.getNumSamples() == c->audio.getNumSamples()) nc->shifted = c->shifted;
         Clip* result = nc.get();
 
         const SpinLock::ScopedLockType sl (lock);
@@ -1258,6 +1391,16 @@ public:
         cb->fadeOutSamples = jmin (c->fadeOutSamples.load(), total - (int) rel);
         ca->gain = c->gain.load();                                                           // las dos mitades conservan el volumen
         cb->gain = c->gain.load();
+        if (c->pitch.load() != 0.0f && c->shifted.getNumSamples() == total)     // cada mitad conserva el tono ya calculado
+        {
+            ca->pitch = c->pitch.load();  cb->pitch = c->pitch.load();
+            ca->shifted.setSize (2, (int) rel);  cb->shifted.setSize (2, total - (int) rel);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                ca->shifted.copyFrom (ch, 0, c->shifted, ch, 0, (int) rel);
+                cb->shifted.copyFrom (ch, 0, c->shifted, ch, (int) rel, total - (int) rel);
+            }
+        }
 
         std::unique_ptr<Clip> dead;
         {
@@ -1678,6 +1821,7 @@ public:
                 ce->setAttribute ("fadein", c->fadeInSamples.load());
                 ce->setAttribute ("fadeout", c->fadeOutSamples.load());
                 ce->setAttribute ("gain", (double) c->gain.load());
+                if (c->pitch.load() != 0.0f) ce->setAttribute ("pitch", (double) c->pitch.load());
                 if (c->fx != nullptr)
                     for (auto& p : c->fx->plugins)
                     {
@@ -1840,6 +1984,7 @@ public:
             t->armed = te->getBoolAttribute ("armed");
             t->inputChannel = te->getIntAttribute ("input", 0);
 
+
             for (auto* ce : te->getChildWithTagNameIterator ("CLIP"))
             {
                 if (auto c = loadClip (File (ce->getStringAttribute ("file"))))
@@ -1857,6 +2002,8 @@ public:
                     c->fadeInSamples = jmax (0, ce->getIntAttribute ("fadein", 0));
                     c->fadeOutSamples = jmax (0, ce->getIntAttribute ("fadeout", 0));
                     c->gain = (float) jlimit (0.0, 4.0, ce->getDoubleAttribute ("gain", 1.0));
+                    const float loadedPitch = (float) ce->getDoubleAttribute ("pitch", 0.0);
+                    if (loadedPitch != 0.0f) setClipPitch (c.get(), loadedPitch);
                     Clip* rawClip = c.get();
                     addClip (*t, std::move (c));
                     for (auto* fx : ce->getChildWithTagNameIterator ("FX"))
@@ -2536,7 +2683,7 @@ private:
 
         clipFxBuf.clear (0, len);
         for (int ch = 0; ch < 2; ++ch)
-            clipFxBuf.copyFrom (ch, 0, c.audio, ch, src, len);
+            clipFxBuf.copyFrom (ch, 0, c.playAudio(), ch, src, len);
 
         const int64 savedPos = blockPos.load();
         blockPos = from;
@@ -2568,14 +2715,14 @@ private:
         if (fi == 0 && fo == 0)
         {
             for (int ch = 0; ch < 2; ++ch)
-                b.addFrom (ch, dst, ov != nullptr ? *ov : c.audio, ch, ov != nullptr ? src - ovBase : src, len, cg);
+                b.addFrom (ch, dst, ov != nullptr ? *ov : c.playAudio(), ch, ov != nullptr ? src - ovBase : src, len, cg);
             return;
         }
 
         // con fades: ganancia lineal por muestra (sube al entrar, baja al salir)
         for (int ch = 0; ch < 2; ++ch)
         {
-            const float* in = (ov != nullptr ? *ov : c.audio).getReadPointer (ch) - (ov != nullptr ? ovBase : 0);
+            const float* in = (ov != nullptr ? *ov : c.playAudio()).getReadPointer (ch) - (ov != nullptr ? ovBase : 0);
             float* out = b.getWritePointer (ch);
             for (int i = 0; i < len; ++i)
             {
