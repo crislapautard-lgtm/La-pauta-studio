@@ -1,35 +1,81 @@
+
 name: Build Windows
 
 on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
 
-      - name: Configurar
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Configurar CMake
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Compilar
-        run: cmake --build build --config Release --parallel
+      - name: Compilar La Pauta Studio
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verificar ejecutable
+        shell: pwsh
+        run: |
+          $exe = "build/LaPautaStudio_artefacts/Release/La Pauta Studio.exe"
+          if (-not (Test-Path $exe)) {
+            Get-ChildItem -Path build -Filter *.exe -Recurse
+            exit 1
+          }
 
       - name: Subir ejecutable
         uses: actions/upload-artifact@v4
         with:
           name: La-Pauta-Studio-Windows
           path: build/LaPautaStudio_artefacts/Release/
+          if-no-files-found: error
+
+      - name: Verificar installer.iss
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "installer.iss")) {
+            Write-Host "Falta installer.iss"
+            exit 1
+          }
 
       - name: Instalar Inno Setup
-        run: choco install innosetup -y --no-progress
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Crear instalador
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          New-Item -ItemType Directory -Force -Path installer_output | Out-Null
+          & $iscc "installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verificar instalador
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem installer_output -Filter *.exe
+          if (-not $files) { exit 1 }
 
       - name: Subir instalador
         uses: actions/upload-artifact@v4
         with:
           name: La-Pauta-Studio-Instalador
           path: installer_output/*.exe
+          if-no-files-found: error
+          
