@@ -61,6 +61,8 @@ target_sources(LaPautaStudio PRIVATE
     Source/Mp3Writer.h
     Source/JSFX.h
     Source/Engine.h
+    Source/Midi.h
+    Source/PianoRoll.h
     Source/PluginHost.h
     Source/UI.h)
 
