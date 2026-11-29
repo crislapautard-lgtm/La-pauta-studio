@@ -4726,6 +4726,7 @@ private:
             self->rows.clear();
             self->engine.newProject();
             self->currentProject = File();
+            self->lastBackup = File();
             self->rebuildRows();
             self->syncControls();
             self->setStatus (T ("Sesión nueva"));
@@ -4767,8 +4768,38 @@ private:
         layoutContent();
     }
 
+    // Copia de seguridad automática: cada 2 minutos guarda el proyecto en la carpeta "backup" que está
+    // al lado del archivo del proyecto (si aún no se ha guardado, en Documentos/La Pauta Studio/backup).
+    // Solo escribe si hay cambios desde la última copia y conserva las 30 más recientes.
+    void autoBackup()
+    {
+        if (engine.tracks.empty() || engine.recording.load()) return;
+
+        File dir = currentProject != File()
+                     ? currentProject.getParentDirectory().getChildFile ("backup")
+                     : File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("La Pauta Studio").getChildFile ("backup");
+        if (! dir.createDirectory().wasOk()) return;
+
+        const String base = currentProject != File() ? currentProject.getFileNameWithoutExtension() : String ("Sin titulo");
+        const File f = dir.getChildFile (base + "_" + Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S") + ".lapauta");
+
+        if (! engine.saveProject (f)) return;
+        if (lastBackup.existsAsFile() && f.hasIdenticalContentTo (lastBackup)) { f.deleteFile(); return; }   // sin cambios
+        lastBackup = f;
+
+        auto old = dir.findChildFiles (File::findFiles, false, base + "_*.lapauta");
+        if (old.size() > 30)
+        {
+            old.sort();                                         // el nombre lleva la fecha: las primeras son las más viejas
+            for (int i = 0; i < old.size() - 30; ++i) old.getReference (i).deleteFile();
+        }
+        setStatus (T ("Copia de seguridad: ") + f.getFileName());
+    }
+
     void timerCallback() override
     {
+        if (++backupTicks >= 30 * 120) { backupTicks = 0; autoBackup(); }
+
         const double t = (double) engine.position.load() / engine.sampleRate;
         timeLabel.setText (String::formatted ("%02d:%02d.%03d", (int) t / 60, (int) t % 60, (int) ((t - std::floor (t)) * 1000.0)),
                            dontSendNotification);
@@ -5230,6 +5261,8 @@ private:
     std::vector<std::pair<Clip*, int64>> groupOrig;       // posición inicial de cada clip al mover el grupo
     Point<int> marqueeOrigin;
     File currentProject;
+    File lastBackup;
+    int backupTicks = 0;
     int statusTicks = 0;
     int64 lastLoopS = -1, lastLoopE = -1;
     bool lastLoopOn = false;
