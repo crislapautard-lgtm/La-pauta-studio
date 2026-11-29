@@ -197,6 +197,7 @@ struct RowOwner
     virtual void showFxMenu (Track&) = 0;
     virtual void trackDragMove (Track&, int screenY) = 0;          // arrastrando una pista por su cabecera
     virtual void trackDragEnd (Track&, bool drop) = 0;
+    virtual void duplicateTrackRow (Track&) = 0;
     virtual void removeTrack (Track&) = 0;
     virtual void setCursorFromX (int x) = 0;
     virtual void clipsChanged() = 0;
@@ -1136,6 +1137,7 @@ public:
         if (e.x < ui::headerW)
         {
             if (e.mods.isPopupMenu()) showColourMenu();
+            else if (e.mods.isCtrlDown() || e.mods.isCommandDown()) { owner.duplicateTrackRow (track); return; }   // Ctrl + clic: duplicar la pista
             else { headerDrag = true; headerMoved = false; }      // clic en la cabecera: arrastra para cambiar de lugar
             return;
         }
@@ -4463,6 +4465,20 @@ private:
         auto row = std::move (rows[(size_t) from]);
         rows.erase (rows.begin() + from);
         rows.insert (rows.begin() + to, std::move (row));
+        layoutContent();
+        repaintRows();
+    }
+
+    void duplicateTrackRow (Track& t) override
+    {
+        auto* nt = engine.duplicateTrack (&t);
+        if (nt == nullptr) return;
+        auto row = std::make_unique<TrackRow> (engine, *nt, *this);
+        content.addAndMakeVisible (*row);
+        int at = (int) rows.size();
+        for (size_t i = 0; i < rows.size(); ++i)
+            if (&rows[i]->getTrack() == &t) { at = (int) i + 1; break; }
+        rows.insert (rows.begin() + at, std::move (row));
         layoutContent();
         repaintRows();
     }

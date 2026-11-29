@@ -1418,6 +1418,108 @@ public:
         retire (std::move (dead));
     }
 
+    // Copia un plugin: misma descripción y mismo estado (ajustes). nullptr si no se pudo cargar.
+    std::unique_ptr<AudioPluginInstance> clonePlugin (AudioPluginInstance& p)
+    {
+        String perr;
+        auto inst = host.create (p.getPluginDescription(), sampleRate, maxBlock, perr);
+        if (inst == nullptr) return nullptr;
+        MemoryBlock mb;
+        p.getStateInformation (mb);
+        if (mb.getSize() > 0) inst->setStateInformation (mb.getData(), (int) mb.getSize());
+        return inst;
+    }
+
+    // Duplica una pista entera (Ctrl + clic en su cabecera): clips con su audio, fades, volumen y tono,
+    // efectos de la pista y de cada clip con sus ajustes, automatización, envíos, color, volumen, pan y salida.
+    // La copia queda justo debajo de la original. Devuelve la pista nueva (nullptr si falla).
+    Track* duplicateTrack (Track* src)
+    {
+        if (src == nullptr) return nullptr;
+        int idx = -1;
+        for (size_t i = 0; i < tracks.size(); ++i) if (tracks[i].get() == src) { idx = (int) i; break; }
+        if (idx < 0) return nullptr;
+
+        clearUndo();
+        Track* nt = addTrack (src->name + String::fromUTF8 (" (copia)"), src->isBus.load());
+        nt->gain = src->gain.load();
+        nt->pan = src->pan.load();
+        nt->mute = src->mute.load();
+        nt->solo = false;
+        nt->armed = false;
+        nt->inputChannel = src->inputChannel.load();
+        nt->color = src->color.load();
+        nt->uiHeight = src->uiHeight.load();
+        nt->monitor = false;
+
+        // clips (con el audio ya cargado en memoria y los efectos de cada clip)
+        for (auto& c : src->clips)
+        {
+            AudioBuffer<float> b (c->audio);
+            auto nc = makeClip (c->name, c->file, std::move (b), c->startSample.load());
+            nc->srcOffset = c->srcOffset.load();
+            nc->fadeInSamples = c->fadeInSamples.load();
+            nc->fadeOutSamples = c->fadeOutSamples.load();
+            nc->gain = c->gain.load();
+            nc->pitch = c->pitch.load();
+            if (c->shifted.getNumSamples() == c->audio.getNumSamples()) nc->shifted = c->shifted;
+            Clip* raw = nc.get();
+            {
+                const SpinLock::ScopedLockType sl (lock);
+                nt->clips.push_back (std::move (nc));
+            }
+            if (c->fx != nullptr)
+                for (auto& p : c->fx->plugins)
+                    if (auto inst = clonePlugin (*p))
+                    {
+                        auto* ip = inst.get();
+                        Track& holder = clipFx (*raw);
+                        addPlugin (holder, std::move (inst));
+                        if (isOff (c->fx->fxOff, p.get())) setFxOff (&holder, ip, true);
+                    }
+        }
+
+        // efectos de la pista; 'orig' relaciona cada plugin original con su copia para copiar la automatización
+        std::vector<AudioPluginInstance*> orig;
+        for (auto& p : src->plugins)
+        {
+            if (auto inst = clonePlugin (*p))
+            {
+                auto* ip = inst.get();
+                addPlugin (*nt, std::move (inst));
+                if (isOff (src->fxOff, p.get())) setFxOff (nt, ip, true);
+                orig.push_back (ip);
+            }
+            else orig.push_back (nullptr);
+        }
+        for (auto& p : src->inputPlugins)
+            if (auto inst = clonePlugin (*p))
+            {
+                inst->setRateAndBufferSizeDetails (sampleRate, maxBlock);
+                inst->prepareToPlay (sampleRate, maxBlock);
+                inst->setPlayHead (this);
+                const SpinLock::ScopedLockType sl (lock);
+                nt->inputPlugins.push_back (std::move (inst));
+            }
+
+        // automatización
+        {
+            XmlElement tmp ("TMP");
+            saveEnvelopes (tmp, src->envs, src->plugins);
+            loadEnvelopes (tmp, nt->envs, orig);
+        }
+
+        // salida y envíos
+        nt->outputBus = src->outputBus.load();
+        for (auto& sd : src->sends)
+            if (auto* target = sd->target.load())
+                if (setSendLevel (nt, target, sd->level.load()))
+                    if (auto* ns = getSend (nt, target)) { ns->pan = sd->pan.load(); ns->mute = sd->mute.load(); }
+
+        moveTrack ((int) tracks.size() - 1, idx + 1);
+        return nt;
+    }
+
     // ----------------------------- Plugins ---------------------------------
     void addPlugin (Track& t, std::unique_ptr<AudioPluginInstance> p)
     {
