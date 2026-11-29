@@ -1,12 +1,11 @@
 
 cmake_minimum_required(VERSION 3.22)
 
-# La Pauta Studio es una aplicación de escritorio exclusiva para Windows.
+# La Pauta Studio exclusiva para Windows.
 if(NOT WIN32)
     message(FATAL_ERROR "La Pauta Studio solo se puede configurar para Windows.")
 endif()
 
-# Runtime estático de MSVC.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 project(LaPautaStudio VERSION 0.1.0 LANGUAGES C CXX RC)
@@ -112,7 +111,7 @@ juce_generate_juce_header(LaPautaStudio)
 
 # ---------------------------------------------------------------------------
 # ARCHIVOS FUENTE
-# Solo se agregan archivos que realmente existen.
+# SIN MIDI Y SIN PIANO ROLL
 # ---------------------------------------------------------------------------
 
 set(LAPAUTA_SOURCE_FILES
@@ -121,8 +120,6 @@ set(LAPAUTA_SOURCE_FILES
     Source/Mp3Writer.h
     Source/JSFX.h
     Source/Engine.h
-    Source/Midi.h
-    Source/PianoRoll.h
     Source/PluginHost.h
     Source/UI.h
 )
