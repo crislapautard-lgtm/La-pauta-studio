@@ -140,9 +140,11 @@ struct Track
         std::atomic<float> level { 1.0f };             // volumen del envío (ganancia lineal)
         std::atomic<float> pan { 0.0f };               // paneo del envío (-1 izquierda .. +1 derecha)
         std::atomic<bool> mute { false };              // silenciar solo este envío
+        std::atomic<bool> side { false };              // true = sidechain: va a la entrada lateral (canales 3-4) del destino, antes del fader
     };
     std::vector<std::unique_ptr<Send>> sends;
     int busRank = -1;                                  // orden de proceso del bus (solo con el lock): un bus solo envía a rangos mayores
+    int trackRank = -1;                                // orden de proceso de una pista normal (solo con el lock): envía a pistas de rango mayor
 
     AudioBuffer<float> buf;                   // 8 canales de trabajo
     std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer;
@@ -326,7 +328,8 @@ public:
     // indirectamente) a 'from': eso sería un lazo de realimentación infinito.
     bool canSend (const Track* from, const Track* to) const
     {
-        if (from == nullptr || to == nullptr || from == to || ! to->isBus.load()) return false;
+        if (from == nullptr || to == nullptr || from == to) return false;
+        if (! to->isBus.load() && from->isBus.load()) return false;      // un bus no envía a pistas normales (se procesa después de ellas)
         return ! reaches (to, from);
     }
 
@@ -388,6 +391,18 @@ public:
         tracks.erase (tracks.begin() + from);
         tracks.insert (tracks.begin() + to, std::move (t));
         rebuildBusOrder();
+    }
+
+    // Activa/desactiva el modo sidechain del envío from -> to (el envío debe existir).
+    void setSendSide (Track* from, Track* to, bool on)
+    {
+        if (auto* sd = getSend (from, to)) sd->side = on;
+    }
+
+    bool getSendSide (const Track* from, const Track* to) const
+    {
+        if (auto* sd = getSend (from, to)) return sd->side.load();
+        return false;
     }
 
     void removeSend (Track* from, Track* to)
@@ -461,6 +476,32 @@ public:
 
         for (size_t i = 0; i < order.size(); ++i) order[i]->busRank = (int) i;
         busOrder = std::move (order);
+
+        // pistas normales: una pista que recibe envíos de otra pista se procesa DESPUÉS de ella
+        std::vector<Track*> tp, tord;
+        for (auto& t : tracks)
+        {
+            t->trackRank = -1;
+            if (! t->isBus.load()) tp.push_back (t.get());
+        }
+        while (! tp.empty())
+        {
+            bool progressed = false;
+            for (size_t i = 0; i < tp.size();)
+            {
+                Track* cand = tp[i];
+                bool fed = false;
+                for (auto* o : tp)
+                    if (o != cand)
+                        for (auto& sd : o->sends)
+                            if (sd->target.load() == cand) fed = true;
+                if (! fed) { tord.push_back (cand); tp.erase (tp.begin() + (long) i); progressed = true; }
+                else ++i;
+            }
+            if (! progressed) { for (auto* q : tp) tord.push_back (q); break; }       // lazo (no debería pasar)
+        }
+        for (size_t i = 0; i < tord.size(); ++i) tord[i]->trackRank = (int) i;
+        trackOrder = std::move (tord);
     }
 
     // ------------------------- Cambio de tono (WSOLA) -----------------------
@@ -1514,7 +1555,7 @@ public:
         for (auto& sd : src->sends)
             if (auto* target = sd->target.load())
                 if (setSendLevel (nt, target, sd->level.load()))
-                    if (auto* ns = getSend (nt, target)) { ns->pan = sd->pan.load(); ns->mute = sd->mute.load(); }
+                    if (auto* ns = getSend (nt, target)) { ns->pan = sd->pan.load(); ns->mute = sd->mute.load(); ns->side = sd->side.load(); }
 
         moveTrack ((int) tracks.size() - 1, idx + 1);
         return nt;
@@ -1523,6 +1564,10 @@ public:
     // ----------------------------- Plugins ---------------------------------
     void addPlugin (Track& t, std::unique_ptr<AudioPluginInstance> p)
     {
+        // si el plugin tiene entrada sidechain (segundo bus de entrada), se activa para poder alimentarla
+        if (p->getBusCount (true) > 1)
+            if (auto* sb = p->getBus (true, 1))
+                if (! sb->isEnabled()) sb->enable (true);
         p->setRateAndBufferSizeDetails (sampleRate, maxBlock);
         p->prepareToPlay (sampleRate, maxBlock);
         p->setPlayHead (this);       // los plugins (afinadores, etc.) leen play/posición/BPM del DAW
@@ -1911,6 +1956,7 @@ public:
                 se->setAttribute ("level", (double) sd->level.load());
                 se->setAttribute ("pan", (double) sd->pan.load());
                 se->setAttribute ("mute", sd->mute.load());
+                if (sd->side.load()) se->setAttribute ("side", true);
             }
 
             for (auto& c : t->clips)
@@ -2000,6 +2046,7 @@ public:
                 const SpinLock::ScopedLockType sl (lock);
                 old.swap (tracks);
                 busOrder.clear();
+                trackOrder.clear();
             }
         }
         {
@@ -2046,6 +2093,7 @@ public:
                 const SpinLock::ScopedLockType sl (lock);
                 old.swap (tracks);
                 busOrder.clear();      // apuntaba a las pistas viejas
+                trackOrder.clear();
             }
         }   // pistas viejas destruidas aquí
 
@@ -2196,6 +2244,7 @@ public:
                     {
                         sd->pan = (float) se->getDoubleAttribute ("pan", 0.0);
                         sd->mute = se->getBoolAttribute ("mute", false);
+                        sd->side = se->getBoolAttribute ("side", false);
                     }
             }
             for (int s = 0; s < 2; ++s)
@@ -2455,22 +2504,23 @@ public:
         bool anySolo = false;
         for (auto& t : tracks) if (t->solo) anySolo = true;
 
-        // Los buses se limpian primero; luego pasada 0 = pistas normales, pasada 1 = buses.
+        // Todas las pistas y buses se limpian primero (pueden recibir envíos antes de procesarse);
+        // pasada 0 = pistas normales en orden de envíos, pasada 1 = buses en orden.
         for (auto& t : tracks)
-            if (t->isBus.load()) t->buf.clear (0, n);
+            t->buf.clear (0, n);
 
-        // pasada 0 = pistas normales; pasada 1 = buses en orden (un bus se procesa después de los que le envían)
-        const int nTracks = (int) tracks.size();
+        // una pista que recibe de otra se procesa después (trackOrder); si el orden no está al día se usa el de la lista
+        const bool useTO = trackOrder.size() + busOrder.size() == tracks.size();
+        const int nTracks = useTO ? (int) trackOrder.size() : (int) tracks.size();
         const int nBuses = (int) busOrder.size();
         for (int pass = 0; pass < 2; ++pass)
         for (int ti = 0, tcount = (pass == 0 ? nTracks : nBuses); ti < tcount; ++ti)
         {
-            Track* const t = pass == 0 ? tracks[(size_t) ti].get() : busOrder[(size_t) ti];
+            Track* const t = pass == 0 ? (useTO ? trackOrder[(size_t) ti] : tracks[(size_t) ti].get()) : busOrder[(size_t) ti];
             const bool bus = t->isBus.load();
             if (bus != (pass == 1)) continue;
 
             auto& b = t->buf;
-            if (! bus) b.clear (0, n);
 
             if (isPlaying && ! bus)
                 for (auto& c : t->clips)
@@ -2530,7 +2580,23 @@ public:
             }
 
             for (auto& p : t->plugins)
-                processPlugin (*p, b, n, isBypassed (t->envs, p.get(), pos) || isOff (t->fxOff, p.get()));
+                processPlugin (*p, b, n, isBypassed (t->envs, p.get(), pos) || isOff (t->fxOff, p.get()), true);
+
+            // Envíos sidechain: salen ANTES del fader y del mute (así la pista puede ir muda y aun así alimentar el sidechain)
+            // y van a los canales 3-4 del destino. Solo hacia destinos que se procesan después.
+            for (auto& sd : t->sends)
+            {
+                Track* st = sd->target.load();
+                if (st == nullptr || st == t || ! sd->side.load() || sd->mute.load()) continue;
+                const float lvl = sd->level.load();
+                const bool later = st->isBus.load() ? st->busRank > t->busRank : (! bus && st->trackRank > t->trackRank);
+                if (lvl > 0.0f && later)
+                {
+                    const float sp = jlimit (-1.0f, 1.0f, sd->pan.load());
+                    st->buf.addFrom (2, 0, b, 0, 0, n, lvl * (sp > 0.0f ? 1.0f - sp : 1.0f));
+                    st->buf.addFrom (3, 0, b, 1, 0, n, lvl * (sp < 0.0f ? 1.0f + sp : 1.0f));
+                }
+            }
 
             const bool silent = t->mute.load() || envMuted || (! bus && anySolo && ! t->solo.load());
             const float g = silent ? 0.0f : t->gain.load() * envGain;
@@ -2560,7 +2626,8 @@ public:
             {
                 Track* st = sd->target.load();
                 const float lvl = sd->level.load();
-                if (st != nullptr && st != t && st->isBus.load() && lvl > 0.0f && ! sd->mute.load() && st->busRank > t->busRank)
+                const bool later = st != nullptr && (st->isBus.load() ? st->busRank > t->busRank : (! bus && st->trackRank > t->trackRank));
+                if (st != nullptr && st != t && ! sd->side.load() && later && lvl > 0.0f && ! sd->mute.load())
                 {
                     const float sp = jlimit (-1.0f, 1.0f, sd->pan.load());
                     st->buf.addFrom (0, 0, b, 0, 0, n, lvl * (sp > 0.0f ? 1.0f - sp : 1.0f));
@@ -2863,10 +2930,10 @@ private:
         return false;
     }
 
-    void processPlugin (AudioPluginInstance& p, AudioBuffer<float>& b, int n, bool bypassed)
+    void processPlugin (AudioPluginInstance& p, AudioBuffer<float>& b, int n, bool bypassed, bool keepSide = false)
     {
         const int nc = jmin (8, jmax (2, p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()));
-        for (int c = 2; c < nc; ++c) b.clear (c, 0, n);
+        for (int c = keepSide ? 4 : 2; c < nc; ++c) b.clear (c, 0, n);     // keepSide: los canales 3-4 traen el sidechain
         AudioBuffer<float> view (b.getArrayOfWritePointers(), nc, n);
         midi.clear();
 
@@ -2943,6 +3010,7 @@ private:
     }
 
     std::vector<Track*> busOrder;      // buses en orden de proceso (solo con el lock)
+    std::vector<Track*> trackOrder;    // pistas normales en orden de proceso (solo con el lock)
     float lastMasterG = -1.0f;
     SpinLock lock;
     AudioBuffer<float> mix;

@@ -1856,7 +1856,8 @@ public:
         const float cur = eng.getSendLevel (&src, &dst);
         const bool allowed = eng.canSend (&src, &dst) || cur > 0.0f;     // false = enviarle crearía un lazo
 
-        lbl.setText (allowed ? dst.name : dst.name + T (" (lazo: no permitido)"), dontSendNotification);
+        const String shown = dst.isBus.load() ? dst.name : T ("Pista: ") + dst.name;
+        lbl.setText (allowed ? shown : shown + T (" (lazo: no permitido)"), dontSendNotification);
         lbl.setColour (Label::textColourId, allowed ? Colours::white : Colours::grey);
         lbl.setMinimumHorizontalScale (0.7f);
         addAndMakeVisible (lbl);
@@ -1874,14 +1875,26 @@ public:
         {
             const double v = sl.getValue();
             eng.setSendLevel (&src, &dst, v <= -59.9 ? 0.0f : Decibels::decibelsToGain ((float) v, -60.0f));
+            eng.setSendSide (&src, &dst, btnSide.getToggleState());
         };
         addAndMakeVisible (sl);
+
+        // SC = sidechain: el audio de esta pista entra a la entrada lateral de los plugins de la pista destino (antes del fader)
+        btnSide.setButtonText ("SC");
+        btnSide.setTooltip (T ("Sidechain: envía esta pista a la entrada lateral (sidechain) de los plugins de la pista destino, "
+                               "antes del fader. Puedes silenciar esta pista y el sidechain sigue funcionando."));
+        btnSide.setClickingTogglesState (true);
+        btnSide.setToggleState (eng.getSendSide (&src, &dst), dontSendNotification);
+        btnSide.setEnabled (allowed);
+        btnSide.onClick = [this] { eng.setSendSide (&src, &dst, btnSide.getToggleState()); };
+        addAndMakeVisible (btnSide);
     }
 
     void resized() override
     {
         auto r = getLocalBounds().reduced (4, 2);
         lbl.setBounds (r.removeFromLeft (96));
+        btnSide.setBounds (r.removeFromRight (32));
         sl.setBounds (r);
     }
 
@@ -1891,6 +1904,7 @@ private:
     Track& dst;
     Label lbl;
     Slider sl;
+    TextButton btnSide;
 };
 
 class SendPanel : public Component
@@ -1900,6 +1914,12 @@ public:
     {
         buses = eng.busList();
         buses.erase (std::remove (buses.begin(), buses.end(), &track), buses.end());   // un bus no se envía a sí mismo
+
+        // destinos de envío: buses y, si esta es una pista normal, también las demás pistas normales (enrutamiento y sidechain)
+        targets = buses;
+        if (! track.isBus.load())
+            for (auto& t : eng.tracks)
+                if (! t->isBus.load() && t.get() != &track) targets.push_back (t.get());
 
         constexpr int panelW = 280, rowH = 28;
         int y = 8;
@@ -1935,14 +1955,14 @@ public:
             y += 32;
         }
 
-        lblSends.setText (track.isBus.load() ? T ("Este bus envía a:") : T ("Envíos a buses (un fader por bus):"), dontSendNotification);
+        lblSends.setText (track.isBus.load() ? T ("Este bus envía a:") : T ("Envíos a buses y pistas (SC = sidechain):"), dontSendNotification);
         lblSends.setBounds (10, y, panelW - 20, 18);
         addAndMakeVisible (lblSends);
         y += 22;
 
-        if (buses.empty())
+        if (targets.empty())
         {
-            hint.setText (T ("Crea un bus con '+ Bus de envío' en la barra superior."), dontSendNotification);
+            hint.setText (T ("Crea un bus o una pista para poder enviarle audio."), dontSendNotification);
             hint.setFont (Font (FontOptions (12.0f)));
             hint.setBounds (10, y, panelW - 20, 18);
             addAndMakeVisible (hint);
@@ -1950,16 +1970,16 @@ public:
         }
         else
         {
-            for (size_t i = 0; i < buses.size(); ++i)
+            for (size_t i = 0; i < targets.size(); ++i)
             {
-                auto row = std::make_unique<SendRow> (eng, track, *buses[i]);
+                auto row = std::make_unique<SendRow> (eng, track, *targets[i]);
                 row->setBounds (0, (int) i * rowH, panelW - 10, rowH);
                 body.addAndMakeVisible (*row);
                 sendRows.push_back (std::move (row));
             }
-            body.setSize (panelW - 10, (int) buses.size() * rowH);
+            body.setSize (panelW - 10, (int) targets.size() * rowH);
 
-            const int vh = jmin (6 * rowH, (int) buses.size() * rowH + 2);
+            const int vh = jmin (8 * rowH, (int) targets.size() * rowH + 2);
             vp.setViewedComponent (&body, false);
             vp.setScrollBarsShown (true, false);
             vp.setBounds (0, y, panelW, vh);
@@ -1981,6 +2001,7 @@ private:
     Engine& eng;
     Track& track;
     std::vector<Track*> buses;
+    std::vector<Track*> targets;                         // buses + otras pistas normales
     Label lblOut, lblSends, hint;
     ComboBox outBox;
     std::vector<std::unique_ptr<SendRow>> sendRows;      // se declara antes que 'body' y 'vp' (se destruyen después)
