@@ -108,9 +108,23 @@ using EnvList = std::vector<std::unique_ptr<Envelope>>;
 // ---------------------------------------------------------------------------
 // Track: pista con clips, cadena de plugins, volumen, pan, mute/solo/armado.
 // ---------------------------------------------------------------------------
+// Medidor de nivel de una pista (o del Master): Peak / RMS / LUFS (momentáneo). Solo calcula el modo elegido.
+enum MeterMode { meterPeak = 0, meterRms = 1, meterLufs = 2 };
+struct LevelMeter
+{
+    std::atomic<int> mode { meterPeak };
+    std::atomic<float> db { -100.0f };          // valor mostrado (dBFS para Peak y RMS, LUFS para LUFS); -100 = silencio
+    // solo hilo de audio
+    double msL = 0.0, msR = 0.0;                // energía media suavizada
+    double z[2][4] {};                          // estados de los filtros K (2 canales x 2 biquads)
+    float peakHold = 0.0f;
+    double holdLeft = 0.0;
+};
+
 struct Track
 {
     String name { "Pista" };
+    LevelMeter meter;
     std::vector<std::unique_ptr<Clip>> clips;
     std::vector<std::unique_ptr<AudioPluginInstance>> plugins;
     std::vector<AudioPluginInstance*> fxOff;           // plugins apagados (bypass); solo se cambia con el lock del Engine
@@ -1492,6 +1506,7 @@ public:
         nt->color = src->color.load();
         nt->uiHeight = src->uiHeight.load();
         nt->monitor = false;
+        nt->meter.mode = src->meter.mode.load();
 
         // clips (con el audio ya cargado en memoria y los efectos de cada clip)
         for (auto& c : src->clips)
@@ -1948,6 +1963,7 @@ public:
             te->setAttribute ("input", t->inputChannel.load());
             te->setAttribute ("monitor", t->monitor.load());
             te->setAttribute ("bus", t->isBus.load());
+            te->setAttribute ("meter", t->meter.mode.load());
             te->setAttribute ("out", indexOf (t->outputBus.load()));
             for (auto& sd : t->sends)
             {
@@ -2202,6 +2218,7 @@ public:
             loadEnvelopes (*te, t->envs, orig);
 
             t->monitor = te->getBoolAttribute ("monitor", false);
+            t->meter.mode = jlimit (0, 2, te->getIntAttribute ("meter", 0));
             if (auto* ie = te->getChildByName ("INPUTFX"))
                 for (auto* fx : ie->getChildWithTagNameIterator ("FX"))
                 {
@@ -2611,6 +2628,7 @@ public:
 
             t->peakL = jmax (b.getMagnitude (0, 0, n), t->peakL.load() * 0.85f);
             t->peakR = jmax (b.getMagnitude (1, 0, n), t->peakR.load() * 0.85f);
+            meterProcess (t->meter, b, n);
 
             if (tap != nullptr)           // exportación por pistas (stems): se copia la salida de la pista (con FX y fader)
                 for (auto& st : tap->stems)
@@ -2725,6 +2743,8 @@ public:
         masterPeakL = jmax (mix.getMagnitude (0, 0, n), masterPeakL.load() * 0.85f);
         masterPeakR = jmax (mix.getMagnitude (1, 0, n), masterPeakR.load() * 0.85f);
 
+        meterProcess (masterMeter, mix, n);
+
         // RMS del Master (ventana de ~300 ms, como un medidor de mezcla)
         {
             const double coef = std::exp (-(double) n / (0.3 * sampleRate));
@@ -2780,6 +2800,7 @@ public:
     std::atomic<int64> position { 0 };
     std::atomic<int64> startPos { 0 };                // posición de inicio: a donde vuelve el cursor al parar
     std::atomic<float> masterGain { 1.0f }, masterPeakL { 0.0f }, masterPeakR { 0.0f };
+    LevelMeter masterMeter;                                        // medidor del Master (Peak / RMS / LUFS)
     std::atomic<float> masterRmsL { 0.0f }, masterRmsR { 0.0f };   // nivel RMS del Master (lineal)
     std::atomic<bool> metronome { false };                         // clic al tempo mientras se reproduce o graba
     std::atomic<float> metroVol { 0.5f };
@@ -3011,6 +3032,87 @@ private:
 
     std::vector<Track*> busOrder;      // buses en orden de proceso (solo con el lock)
     std::vector<Track*> trackOrder;    // pistas normales en orden de proceso (solo con el lock)
+
+    // --- medidores (Peak / RMS / LUFS) ---
+    struct KCoef { double b[2][3] {}, a[2][3] {}; };
+    KCoef kc;
+    double kcRate = 0.0;
+
+    // Filtro K de ITU-R BS.1770: shelf agudo + pasa-altos (coeficientes para la frecuencia de muestreo actual)
+    void computeKCoef()
+    {
+        const double fs = sampleRate;
+        {
+            const double f0 = 1681.974450955533, G = 3.999843853973347, Q = 0.7071752369554196;
+            const double K = std::tan (MathConstants<double>::pi * f0 / fs);
+            const double Vh = std::pow (10.0, G / 20.0), Vb = std::pow (Vh, 0.4996667741545416);
+            const double a0 = 1.0 + K / Q + K * K;
+            kc.b[0][0] = (Vh + Vb * K / Q + K * K) / a0;
+            kc.b[0][1] = 2.0 * (K * K - Vh) / a0;
+            kc.b[0][2] = (Vh - Vb * K / Q + K * K) / a0;
+            kc.a[0][1] = 2.0 * (K * K - 1.0) / a0;
+            kc.a[0][2] = (1.0 - K / Q + K * K) / a0;
+        }
+        {
+            const double f0 = 38.13547087602444, Q = 0.5003270373238773;
+            const double K = std::tan (MathConstants<double>::pi * f0 / fs);
+            const double a0 = 1.0 + K / Q + K * K;
+            kc.b[1][0] = 1.0; kc.b[1][1] = -2.0; kc.b[1][2] = 1.0;
+            kc.a[1][1] = 2.0 * (K * K - 1.0) / a0;
+            kc.a[1][2] = (1.0 - K / Q + K * K) / a0;
+        }
+        kcRate = fs;
+    }
+
+    // Procesa un bloque de 'b' (2 canales, n muestras) para el medidor 'm'. Hilo de audio.
+    void meterProcess (LevelMeter& m, const AudioBuffer<float>& b, int n)
+    {
+        const int mode = m.mode.load();
+        const double dt = (double) n / sampleRate;
+
+        if (mode == meterPeak)
+        {
+            const float pk = jmax (b.getMagnitude (0, 0, n), b.getMagnitude (1, 0, n));
+            if (pk >= m.peakHold) { m.peakHold = pk; m.holdLeft = 1.5; }
+            else if ((m.holdLeft -= dt) <= 0.0) m.peakHold *= (float) std::pow (10.0, -15.0 * dt / 20.0);   // cae 15 dB/s tras 1,5 s
+            m.db = m.peakHold <= 0.00001f ? -100.0f : Decibels::gainToDecibels (m.peakHold, -100.0f);
+            return;
+        }
+
+        const double coef = std::exp (-dt / (mode == meterLufs ? 0.4 : 0.3));   // ventana ~400 ms (LUFS momentáneo) / ~300 ms (RMS)
+        if (mode == meterRms)
+        {
+            const double rl = b.getRMSLevel (0, 0, n), rr = b.getRMSLevel (1, 0, n);
+            m.msL = m.msL * coef + rl * rl * (1.0 - coef);
+            m.msR = m.msR * coef + rr * rr * (1.0 - coef);
+            const double ms = 0.5 * (m.msL + m.msR);
+            m.db = ms < 1.0e-10 ? -100.0f : (float) (10.0 * std::log10 (ms));
+            return;
+        }
+
+        if (kcRate != sampleRate) computeKCoef();
+        double sum[2] = { 0.0, 0.0 };
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* in = b.getReadPointer (ch);
+            double* z = m.z[ch];                        // z[0..1]: shelf, z[2..3]: pasa-altos (forma directa II transpuesta)
+            for (int i = 0; i < n; ++i)
+            {
+                const double x = in[i];
+                const double y1 = kc.b[0][0] * x + z[0];
+                z[0] = kc.b[0][1] * x - kc.a[0][1] * y1 + z[1];
+                z[1] = kc.b[0][2] * x - kc.a[0][2] * y1;
+                const double y2 = kc.b[1][0] * y1 + z[2];
+                z[2] = kc.b[1][1] * y1 - kc.a[1][1] * y2 + z[3];
+                z[3] = kc.b[1][2] * y1 - kc.a[1][2] * y2;
+                sum[ch] += y2 * y2;
+            }
+        }
+        m.msL = m.msL * coef + (sum[0] / (double) n) * (1.0 - coef);
+        m.msR = m.msR * coef + (sum[1] / (double) n) * (1.0 - coef);
+        const double e = m.msL + m.msR;
+        m.db = e < 1.0e-10 ? -100.0f : (float) (-0.691 + 10.0 * std::log10 (e));
+    }
     float lastMasterG = -1.0f;
     SpinLock lock;
     AudioBuffer<float> mix;

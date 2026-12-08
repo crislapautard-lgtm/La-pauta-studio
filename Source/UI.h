@@ -16,7 +16,7 @@ namespace ui
     constexpr int laneH = 72;       // alto de un carril de automatización
     constexpr int masterH = 64;     // alto de la cabecera de la fila Master
     constexpr int addH = 70;        // alto del botón "+" al final de las pistas
-    constexpr int bottomH = 46;     // alto de la barra inferior (metrónomo y medidor RMS)
+    constexpr int bottomH = 36;     // alto de la barra inferior (metrónomo y medidor RMS)
 
     enum Tool { toolSelect = 0, toolHand = 1, toolCut = 2 };
 
@@ -42,6 +42,29 @@ namespace ui
 
     constexpr int numGridItems = 9;
 }
+
+// Lectura del medidor de una pista (Peak / RMS / LUFS): un cuadro con el valor y el modo; clic = cambia de modo
+inline String meterModeName (int m) { return m == meterRms ? String ("RMS") : (m == meterLufs ? String ("LUFS") : String ("PEAK")); }
+
+inline void drawMeterReadout (Graphics& g, Rectangle<int> r, const LevelMeter& m)
+{
+    const float db = m.db.load();
+    const int mode = m.mode.load();
+    g.setColour (Colours::black.withAlpha (0.55f));
+    g.fillRoundedRectangle (r.toFloat(), 4.0f);
+    g.setColour (Colours::white.withAlpha (0.35f));
+    g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 4.0f, 1.0f);
+
+    const bool hot = mode == meterPeak && db > -1.0f;
+    g.setColour (hot ? Colours::red : (mode == meterLufs ? Colour (0xff4fc3f7) : Colours::white));
+    g.setFont (Font (FontOptions (12.0f, Font::bold)));
+    g.drawText (db <= -99.0f ? String ("-inf") : String (db, 1), r.withTrimmedBottom (r.getHeight() / 2), Justification::centred);
+    g.setColour (Colours::lightgrey);
+    g.setFont (Font (FontOptions (9.5f)));
+    g.drawText (meterModeName (mode), r.withTrimmedTop (r.getHeight() / 2), Justification::centred);
+}
+
+inline void cycleMeterMode (LevelMeter& m) { m.mode = (m.mode.load() + 1) % 3; m.db = -100.0f; m.peakHold = 0.0f; m.msL = m.msR = 0.0; }
 
 inline String T (const char* utf8) { return String::fromUTF8 (utf8); }
 
@@ -907,6 +930,8 @@ public:
         btnMon.setBounds (160, 76, 84, 18);
     }
 
+    static Rectangle<int> meterRect() { return { 248, 3, 50, 26 }; }
+
     // Pon el nombre en edición (al crear un bus nuevo)
     void beginRename() { nameLabel.showEditor(); }
 
@@ -923,10 +948,10 @@ public:
         if (btnMute.getToggleState() != track.mute.load()) btnMute.setToggleState (track.mute.load(), dontSendNotification);
         if (btnSolo.getToggleState() != track.solo.load()) btnSolo.setToggleState (track.solo.load(), dontSendNotification);
 
-        const float l = track.peakL.load(), r = track.peakR.load();
-        if (std::abs (l - lastL) > 0.002f || std::abs (r - lastR) > 0.002f)
+        const float l = track.peakL.load(), r = track.peakR.load(), md = track.meter.db.load();
+        if (std::abs (l - lastL) > 0.002f || std::abs (r - lastR) > 0.002f || std::abs (md - lastMeterDb) > 0.05f)
         {
-            lastL = l; lastR = r;
+            lastL = l; lastR = r; lastMeterDb = md;
             repaint (248, 0, 52, baseH());
         }
 
@@ -977,15 +1002,16 @@ public:
         {
             const float db = Decibels::gainToDecibels (v, -60.0f);
             const float f = jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
-            const int mh = jmax (20, baseH() - 12);
+            const int mh = jmax (20, baseH() - 36);
             const int h = (int) (f * (float) mh);
             g.setColour (Colours::black);
-            g.fillRect (x, 6, 14, mh);
+            g.fillRect (x, 32, 14, mh);
             g.setColour (db > -3.0f ? Colours::red : (db > -12.0f ? Colours::yellow : Colours::limegreen));
-            g.fillRect (x, 6 + mh - h, 14, h);
+            g.fillRect (x, 32 + mh - h, 14, h);
         };
         bar (252, track.peakL.load());
         bar (272, track.peakR.load());
+        drawMeterReadout (g, meterRect(), track.meter);
 
         const double pps = owner.pps();
         const auto visible = g.getClipBounds();
@@ -1137,6 +1163,11 @@ public:
         if (e.x < ui::headerW)
         {
             if (e.mods.isPopupMenu()) showColourMenu();
+            else if (meterRect().contains (e.getPosition()))
+            {
+                cycleMeterMode (track.meter);           // clic en el medidor: Peak -> RMS -> LUFS
+                repaint (meterRect().expanded (2));
+            }
             else if (e.mods.isCtrlDown() || e.mods.isCommandDown()) { owner.duplicateTrackRow (track); return; }   // Ctrl + clic: duplicar la pista
             else { headerDrag = true; headerMoved = false; }      // clic en la cabecera: arrastra para cambiar de lugar
             return;
@@ -1670,7 +1701,7 @@ private:
     Clip* fadeClip = nullptr;       // clip cuyo fade se está arrastrando
     bool fadeIsOut = true;
     int64 dragOrigStart = 0;
-    float lastL = 0.0f, lastR = 0.0f;
+    float lastL = 0.0f, lastR = 0.0f, lastMeterDb = -100.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -3053,8 +3084,13 @@ public:
         btnAuto.setBounds (154, 8, 56, 24);
     }
 
+    static Rectangle<int> meterRect() { return { ui::headerW - 62, 8, 52, 28 }; }
+
     void updateCursor()
     {
+        const float md = eng.masterMeter.db.load();
+        if (std::abs (md - lastMeterDb) > 0.05f) { lastMeterDb = md; repaint (meterRect().expanded (2)); }
+
         if (lanes.height() > 0)
         {
             const int64 p = eng.position.load();
@@ -3078,6 +3114,7 @@ public:
         g.setColour (Colours::grey);
         g.setFont (11.0f);
         g.drawText (T ("Mezcla final: plugins y automatización"), 10, 38, ui::headerW - 20, 16, Justification::left);
+        drawMeterReadout (g, meterRect(), eng.masterMeter);
 
         g.setColour (Colours::black);
         g.drawVerticalLine (ui::headerW - 1, 0.0f, (float) getHeight());
@@ -3093,6 +3130,7 @@ public:
 
     void mouseDown (const MouseEvent& e) override
     {
+        if (meterRect().contains (e.getPosition())) { cycleMeterMode (eng.masterMeter); repaint (meterRect().expanded (2)); return; }
         if (e.y >= ui::masterH) lanes.mouseDown (e, ui::masterH);
         else if (e.x >= ui::headerW) owner.setCursorFromX (e.x);
     }
@@ -3106,6 +3144,7 @@ private:
     TextButton btnFx, btnAuto;
     EnvLanes lanes { eng, owner, *this, nullptr };
     int64 lastPos = -1;
+    float lastMeterDb = -100.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -3158,18 +3197,8 @@ public:
         meterArea = r;
     }
 
-    // la barra se repinta solo si el medidor cambió de verdad
-    void updateMeters()
-    {
-        const float a = eng.masterRmsL.load(), b = eng.masterRmsR.load();
-        const float pa = eng.masterPeakL.load(), pb = eng.masterPeakR.load();
-        if (std::abs (a - lastA) > 0.0005f || std::abs (b - lastB) > 0.0005f
-            || std::abs (pa - lastPA) > 0.002f || std::abs (pb - lastPB) > 0.002f)
-        {
-            lastA = a; lastB = b; lastPA = pa; lastPB = pb;
-            repaint (meterArea.expanded (0, 6));
-        }
-    }
+    // (el medidor RMS de la barra se quitó: cada pista y el Master tienen su propio medidor Peak / RMS / LUFS)
+    void updateMeters() {}
 
     void paint (Graphics& g) override
     {
@@ -3177,16 +3206,6 @@ public:
         g.setColour (Colours::black);
         g.drawHorizontalLine (0, 0.0f, (float) getWidth());
 
-        if (meterArea.getWidth() < 200) return;
-
-        auto area = meterArea;
-        g.setColour (Colours::lightgrey);
-        g.setFont (Font (FontOptions (12.0f, Font::bold)));
-        g.drawText ("RMS", area.removeFromLeft (36), Justification::centredLeft);
-
-        const int rowH2 = area.getHeight() / 2;
-        drawRow (g, area.removeFromTop (rowH2).reduced (0, 1), "L", lastA, lastPA);
-        drawRow (g, area.reduced (0, 1), "R", lastB, lastPB);
     }
 
 private:
