@@ -9,14 +9,19 @@ using namespace juce;
 
 namespace ui
 {
-    constexpr int headerW = 300;
+    // Cabecera de pista al estilo "ventana de edición": controles | inserts | E/S
+    constexpr int ctlW = 178;       // columna de controles
+    constexpr int insW = 88;        // columna de inserts
+    constexpr int ioW = 88;         // columna de entradas / salidas
+    constexpr int headerW = ctlW + insW + ioW;
     constexpr int rowH = 96;
-    constexpr int rulerH = 28;
-    constexpr int toolbarH = 40;
+    constexpr int menuH = 22;       // barra de menús
+    constexpr int toolbarH = 54;    // barra de herramientas y transporte
+    constexpr int rulerH = 40;      // reglas: compases|tiempos y min:seg (fijas arriba)
     constexpr int laneH = 72;       // alto de un carril de automatización
-    constexpr int masterH = 64;     // alto de la cabecera de la fila Master
-    constexpr int addH = 70;        // alto del botón "+" al final de las pistas
-    constexpr int bottomH = 36;     // alto de la barra inferior (metrónomo y medidor RMS)
+    constexpr int masterH = 96;     // alto de la cabecera de la fila Master
+    constexpr int addH = 34;        // alto de la franja "+" al final de las pistas
+    constexpr int bottomH = 24;     // alto de la barra inferior (metrónomo y estado)
 
     enum Tool { toolSelect = 0, toolHand = 1, toolCut = 2 };
 
@@ -69,17 +74,131 @@ inline void cycleMeterMode (LevelMeter& m) { m.mode = (m.mode.load() + 1) % 3; m
 inline String T (const char* utf8) { return String::fromUTF8 (utf8); }
 
 // ---------------------------------------------------------------------------
+// Aspecto de consola de estudio para TODOS los controles (dibujo plano y barato: sin sombras ni degradados)
+// ---------------------------------------------------------------------------
+class StudioLookAndFeel : public LookAndFeel_V4
+{
+public:
+    void drawButtonBackground (Graphics& g, Button& b, const Colour& bg, bool over, bool down) override
+    {
+        auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+        Colour c = bg;
+        if (down)      c = c.darker (0.25f);
+        else if (over) c = c.brighter (0.12f);
+        if (! b.isEnabled()) c = c.withMultipliedAlpha (0.45f);
+        g.setColour (c);
+        g.fillRoundedRectangle (r, 2.0f);
+        g.setColour (Colours::white.withAlpha (0.09f));
+        g.fillRect (r.getX() + 2.0f, r.getY() + 1.0f, r.getWidth() - 4.0f, 1.0f);
+        g.setColour (Colours::black.withAlpha (0.65f));
+        g.drawRoundedRectangle (r, 2.0f, 1.0f);
+    }
+
+    Font getTextButtonFont (TextButton&, int h) override    { return Font (FontOptions (jlimit (9.5f, 13.0f, (float) h * 0.6f), Font::bold)); }
+    Font getComboBoxFont (ComboBox& b) override             { return Font (FontOptions (jlimit (10.0f, 13.0f, (float) b.getHeight() * 0.65f))); }
+    Font getPopupMenuFont() override                        { return Font (FontOptions (13.5f)); }
+    Font getMenuBarFont (MenuBarComponent&, int, const String&) override { return Font (FontOptions (13.0f)); }
+
+    void drawButtonText (Graphics& g, TextButton& b, bool, bool) override
+    {
+        g.setFont (getTextButtonFont (b, b.getHeight()));
+        g.setColour (b.findColour (b.getToggleState() ? TextButton::textColourOnId : TextButton::textColourOffId)
+                        .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
+        g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (2, 0), Justification::centred, 1, 0.7f);
+    }
+
+    void drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox& box) override
+    {
+        auto r = Rectangle<int> (0, 0, w, h).toFloat().reduced (0.5f);
+        g.setColour (box.findColour (ComboBox::backgroundColourId));
+        g.fillRoundedRectangle (r, 2.0f);
+        g.setColour (Colours::black.withAlpha (0.65f));
+        g.drawRoundedRectangle (r, 2.0f, 1.0f);
+        Path p;
+        p.addTriangle ((float) w - 11.0f, (float) h * 0.5f - 2.0f, (float) w - 3.0f, (float) h * 0.5f - 2.0f,
+                       (float) w - 7.0f, (float) h * 0.5f + 3.0f);
+        g.setColour (box.findColour (ComboBox::arrowColourId).withAlpha (0.8f));
+        g.fillPath (p);
+    }
+
+    void positionComboBoxText (ComboBox& b, Label& l) override
+    {
+        l.setBounds (2, 0, b.getWidth() - 13, b.getHeight());
+        l.setFont (getComboBoxFont (b));
+        l.setMinimumHorizontalScale (0.7f);
+    }
+
+    int getSliderThumbRadius (Slider& s) override { return s.isVertical() ? 14 : 5; }
+
+    void drawLinearSlider (Graphics& g, int x, int y, int w, int h, float pos, float, float,
+                           const Slider::SliderStyle style, Slider& s) override
+    {
+        if (style == Slider::LinearVertical)                    // fader de consola
+        {
+            const float cx = (float) x + (float) w * 0.5f;
+            g.setColour (Colours::black);
+            g.fillRect (cx - 2.0f, (float) y, 4.0f, (float) h);
+            const float capW = jmin (24.0f, (float) w), capH = 28.0f;
+            Rectangle<float> cap (cx - capW * 0.5f, pos - capH * 0.5f, capW, capH);
+            g.setColour (Colour (0xffb9bec5));
+            g.fillRoundedRectangle (cap, 2.0f);
+            g.setColour (Colour (0xff6c727a));
+            g.fillRect (cap.getX(), cap.getY() + 5.0f, capW, 2.0f);
+            g.fillRect (cap.getX(), cap.getBottom() - 7.0f, capW, 2.0f);
+            g.setColour (Colours::black);
+            g.fillRect (cap.getX(), pos - 1.0f, capW, 2.0f);
+            g.drawRoundedRectangle (cap, 2.0f, 1.0f);
+            return;
+        }
+        if (style == Slider::LinearHorizontal)
+        {
+            const float cy = (float) y + (float) h * 0.5f;
+            g.setColour (Colours::black.withAlpha (0.75f));
+            g.fillRect ((float) x, cy - 2.0f, (float) w, 4.0f);
+            const bool centred = s.getMinimum() < 0.0 && std::abs (s.getMinimum() + s.getMaximum()) < 1.0e-9;   // pan
+            const float from = centred ? (float) x + (float) w * 0.5f : (float) x;
+            g.setColour (s.findColour (Slider::trackColourId));
+            g.fillRect (jmin (from, pos), cy - 1.0f, std::abs (pos - from), 2.0f);
+            g.setColour (Colour (0xffc7ccd2));
+            g.fillRoundedRectangle (pos - 3.0f, cy - 6.0f, 6.0f, 12.0f, 1.5f);
+            g.setColour (Colours::black);
+            g.drawRoundedRectangle (pos - 3.0f, cy - 6.0f, 6.0f, 12.0f, 1.5f, 1.0f);
+            return;
+        }
+        LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, pos, 0.0f, 0.0f, style, s);
+    }
+
+    void drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, Slider& s) override
+    {
+        const float d = (float) jmin (w, h) - 2.0f;
+        const float cx = (float) x + (float) w * 0.5f, cy = (float) y + (float) h * 0.5f, r = d * 0.5f;
+        g.setColour (Colour (0xff151618));
+        g.fillEllipse (cx - r, cy - r, d, d);
+        g.setColour (Colour (0xff6b7077));
+        g.drawEllipse (cx - r, cy - r, d, d, 1.0f);
+        const float ang = a0 + pos * (a1 - a0), mid = (a0 + a1) * 0.5f;
+        Path arc;
+        arc.addCentredArc (cx, cy, r - 2.5f, r - 2.5f, 0.0f, jmin (mid, ang), jmax (mid, ang), true);
+        g.setColour (s.findColour (Slider::trackColourId).brighter (0.5f));
+        g.strokePath (arc, PathStrokeType (2.0f));
+        g.setColour (Colours::white);
+        g.drawLine (cx, cy, cx + std::sin (ang) * (r - 3.0f), cy - std::cos (ang) * (r - 3.0f), 1.6f);
+    }
+};
+
+
+// ---------------------------------------------------------------------------
 // Colores de la interfaz (todo el DAW). Se eligen en el botón "Colores" y se recuerdan entre sesiones.
 // ---------------------------------------------------------------------------
 struct Theme
 {
     // Paleta inicial inspirada en estaciones profesionales: grafito, grises neutros y azul de selección.
-    Colour bg     { 0xff202428 };      // fondo general grafito
-    Colour panel  { 0xff30363d };      // cabeceras y paneles
-    Colour button { 0xff414951 };      // controles y botones
-    Colour accent { 0xff3b91cf };      // selección azul tipo Pro Tools
-    Colour text   { 0xffe4e9ee };      // texto claro de alto contraste
-    Colour clip   { 0xff397eaa };      // clips de audio
+    Colour bg     { 0xff1a1b1d };      // negro grafito (área de trabajo)
+    Colour panel  { 0xff323438 };      // barras y cabeceras
+    Colour button { 0xff46494f };      // controles compactos
+    Colour accent { 0xff4a93d6 };      // azul discreto
+    Colour text   { 0xffe2e4e8 };      // texto claro
+    Colour clip   { 0xff6f9fcf };      // regiones de audio
 
     static Theme& get() { static Theme t; return t; }
 
@@ -93,7 +212,7 @@ struct Theme
     {
         static const Preset list[] =
         {
-            { "Pro Tools Studio",   0xff202428, 0xff30363d, 0xff414951, 0xff3b91cf, 0xffe4e9ee, 0xff397eaa },
+            { "Pro Tools Studio",   0xff1a1b1d, 0xff323438, 0xff46494f, 0xff4a93d6, 0xffe2e4e8, 0xff6f9fcf },
             { "Claro profesional",  0xffedf1f5, 0xfff8fafc, 0xffdfe6ee, 0xff1677d2, 0xff18212b, 0xff438bc5 },
             { "Oscuro premium",     0xff111820, 0xff202a35, 0xff344252, 0xff35a7e8, 0xffedf4fa, 0xff397eb7 },
             { "Oscuro azul",         0xff0d1117, 0xff1c2430, 0xff2d3b4e, 0xff3b9eff, 0xffe6edf3, 0xff2f6db5 },
@@ -133,6 +252,16 @@ struct Theme
     {
         if (auto xml = parseXML (file()))
         {
+            const int ver = xml->getIntAttribute ("version", 0);
+            // quien tenía la paleta original anterior (sin cambios propios) pasa a la nueva; los colores propios se respetan
+            const bool oldDefault = ver == 2 && xml->getStringAttribute ("bg").equalsIgnoreCase ("ff171a1f")
+                                    && xml->getStringAttribute ("clip").equalsIgnoreCase ("ff356f91");
+            if (ver < 2 || oldDefault)
+            {
+                setPreset (0);
+                save();
+                return;
+            }
             auto rd = [&] (const char* k, Colour& c) { if (xml->hasAttribute (k)) c = Colour ((uint32) xml->getStringAttribute (k).getHexValue64()); };
             rd ("bg", bg); rd ("panel", panel); rd ("button", button); rd ("accent", accent); rd ("text", text); rd ("clip", clip);
         }
@@ -141,6 +270,7 @@ struct Theme
     void save() const
     {
         XmlElement xml ("THEME");
+        xml.setAttribute ("version", 3);
         xml.setAttribute ("bg", String::toHexString ((int64) bg.getARGB()));
         xml.setAttribute ("panel", String::toHexString ((int64) panel.getARGB()));
         xml.setAttribute ("button", String::toHexString ((int64) button.getARGB()));
@@ -155,7 +285,7 @@ struct Theme
     void apply()
     {
         static std::vector<std::unique_ptr<LookAndFeel_V4>> keep;      // los estilos anteriores siguen vivos hasta cerrar
-        auto lf = std::make_unique<LookAndFeel_V4>();
+        std::unique_ptr<LookAndFeel_V4> lf = std::make_unique<StudioLookAndFeel>();
 
         {
             const Colour onAccent = accent.contrasting (1.0f);
@@ -219,6 +349,10 @@ struct RowOwner
 {
     virtual ~RowOwner() = default;
     virtual double pps() const = 0;
+    virtual int viewX() const = 0;                       // desplazamiento horizontal: las cabeceras se quedan fijas
+    virtual int trackIndex (const Track&) const = 0;
+    virtual void openPluginEditor (AudioPluginInstance&) = 0;
+    virtual void showOutputMenu (Track&, Component& source) = 0;
     virtual void showFxMenu (Track&) = 0;
     virtual void trackDragMove (Track&, int screenY) = 0;          // arrastrando una pista por su cabecera
     virtual void trackDragEnd (Track&, bool drop) = 0;
@@ -399,6 +533,65 @@ inline String envValueText (const Envelope& e, float v)
 }
 
 // ---------------------------------------------------------------------------
+// Piezas comunes de las cabeceras y del mezclador
+// ---------------------------------------------------------------------------
+// Color que se ve: el elegido por el usuario; si no eligió, uno distinto por pista (no se guarda en el proyecto)
+inline Colour displayColour (const Track& t, int index)
+{
+    if (t.color.load() != 0) return Colour (t.color.load());
+    if (! Theme::get().isOriginal()) return Theme::get().clip;
+    if (t.isBus.load()) return Colour (0xff9a86c4);
+    static const uint32 pal[] = { 0xff6f9fcf, 0xff7fb08a, 0xffc9a45c, 0xffc07f86, 0xff62aeb2, 0xffa58fc7, 0xffc58b63, 0xff98a865 };
+    return Colour (pal[(size_t) jmax (0, index) % 8]);
+}
+
+inline bool anyBypassed (Engine& eng, Track* t, AudioPluginInstance* p) { return eng.isFxOff (t, p); }
+
+// Medidor vertical estéreo de dos barras finas (escala -60 .. +6 dB)
+inline void drawStereoMeter (Graphics& g, Rectangle<int> r, float l, float rr)
+{
+    const int bw = jmax (2, (r.getWidth() - 1) / 2);
+    auto bar = [&] (int x, float v)
+    {
+        const float db = Decibels::gainToDecibels (v, -60.0f);
+        const float f = jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
+        const int h = (int) (f * (float) r.getHeight());
+        g.setColour (Colour (0xff0b0c0d));
+        g.fillRect (x, r.getY(), bw, r.getHeight());
+        const int y18 = r.getBottom() - (int) ((48.0f / 66.0f) * (float) r.getHeight());   // -12 dB
+        const int y6 = r.getBottom() - (int) ((57.0f / 66.0f) * (float) r.getHeight());    // -3 dB
+        const int top = r.getBottom() - h;
+        g.setColour (Colour (0xff3ccf5e));
+        g.fillRect (x, jmax (top, y18), bw, r.getBottom() - jmax (top, y18));
+        if (top < y18) { g.setColour (Colour (0xffe8c73c)); g.fillRect (x, jmax (top, y6), bw, y18 - jmax (top, y6)); }
+        if (top < y6)  { g.setColour (Colour (0xffe5483f)); g.fillRect (x, top, bw, y6 - top); }
+    };
+    bar (r.getX(), l);
+    bar (r.getX() + bw + 1, rr);
+}
+
+// Ranuras de inserts: una línea por plugin, con su letra (a, b, c...)
+constexpr int slotH = 15;
+inline Rectangle<int> insertSlot (int x, int w, int i, int top = 15) { return { x + 3, top + i * slotH, w - 6, slotH - 2 }; }
+
+inline void drawSlot (Graphics& g, Rectangle<int> r, int i, const String& text, bool bypassed)
+{
+    const bool used = text.isNotEmpty();
+    g.setColour (used ? (bypassed ? Colour (0xff3b3d41) : Colour (0xff565b63)) : Colour (0xff232427));
+    g.fillRect (r);
+    g.setColour (Colours::black.withAlpha (0.6f));
+    g.drawRect (r);
+    g.setFont (Font (FontOptions (9.5f)));
+    g.setColour (Colours::white.withAlpha (0.35f));
+    g.drawText (String::charToString ((juce_wchar) ('a' + i)), r.withWidth (9).translated (2, 0), Justification::centred);
+    if (used)
+    {
+        g.setColour (Colours::white.withAlpha (bypassed ? 0.4f : 0.95f));
+        g.drawText (text, r.withTrimmedLeft (13), Justification::centredLeft, true);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Carriles de automatización bajo una pista (o bajo el Master): dibujan y editan las curvas.
 // 'target' = la pista, o nullptr para el Master. Clic en vacío = punto nuevo; arrastrar = mover;
 // clic derecho = menú. En mute y bypass el valor es de tipo escalón (encendido/apagado).
@@ -426,7 +619,7 @@ public:
     // ¿El ratón está en el borde inferior de la cabecera de un carril? (arrastra para cambiar su alto)
     bool onGrip (const MouseEvent& e, int top0) const
     {
-        if (e.x >= ui::headerW || e.y < top0) return false;
+        if (e.x - owner.viewX() >= ui::headerW || e.y < top0) return false;
         int top = top0;
         for (auto* env : visibleLanes())
         {
@@ -465,45 +658,10 @@ public:
 
             if (! curves)
             {
-                g.setColour (Colour (0xff23272c));
-                g.fillRect (0, top, ui::headerW, laneH);
-                g.setColour (Colour (0xff12171c));
+                g.setColour (Colour (0xff141517));
                 g.fillRect (ui::headerW, top, jmax (0, width - ui::headerW), laneH);
                 g.setColour (Colours::black);
                 g.drawHorizontalLine (top, 0.0f, (float) width);
-                g.drawVerticalLine (ui::headerW - 1, (float) top, (float) (top + laneH));
-                g.setColour (Colour (0xff555555));
-                g.fillRect (ui::headerW / 2 - 14, top + laneH - 4, 28, 2);        // agarrador de alto
-
-                g.setFont (12.0f);
-                g.setColour (on ? Colours::white : Colours::grey);
-                g.drawText (e.name, 8, top + 5, 190, 16, Justification::left, true);
-
-                g.setColour (on ? Colour (0xff2e9d4f) : Colour (0xff555555));
-                g.fillRoundedRectangle (202.0f, (float) top + 5.0f, 42.0f, 18.0f, 3.0f);
-                g.setColour (Colours::white);
-                g.setFont (11.0f);
-                g.drawText (on ? "ON" : "OFF", 202, top + 5, 42, 18, Justification::centred);
-
-                g.setColour (Colour (0xff444a52));
-                g.fillRoundedRectangle (248.0f, (float) top + 5.0f, 46.0f, 18.0f, 3.0f);
-                g.setColour (Colours::white);
-                g.setFont (10.0f);
-                g.drawText (T ("Ocultar"), 248, top + 5, 46, 18, Justification::centred);
-
-                String line;
-                if (dragEnv == &e)           line = envValueText (e, dragValue);
-                else if (e.points.empty())   line = T ("Sin puntos: haz clic en la curva para añadir");
-                else                         line = T ("En el cursor: ") + envValueText (e, e.valueAt (eng.position.load()));
-
-                g.setColour (Colours::orange);
-                g.setFont (11.0f);
-                g.drawText (line, 8, top + 28, ui::headerW - 16, 14, Justification::left, true);
-
-                g.setColour (Colours::grey);
-                g.setFont (10.0f);
-                g.drawText (T ("Clic: punto · Arrastrar: mover · Clic dcho: opciones"), 8, top + 46, ui::headerW - 12, 14,
-                            Justification::left, true);
             }
             else
             {
@@ -539,6 +697,59 @@ public:
         }
     }
 
+    // Cabeceras de los carriles: se pintan al final y quedan fijas a la izquierda (hx = desplazamiento de la vista)
+    void paintHeaders (Graphics& g, int top0, int hx)
+    {
+        Graphics::ScopedSaveState save (g);
+        g.setOrigin (hx, 0);
+        int top = top0;
+        for (auto* env : visibleLanes())
+        {
+            const Envelope& e = *env;
+            const int h = e.laneH;
+            const bool on = e.active.load();
+
+            g.setColour (Theme::get().panel.darker (0.2f));
+            g.fillRect (0, top, ui::headerW, h);
+            g.setColour (Colours::black);
+            g.drawHorizontalLine (top, 0.0f, (float) ui::headerW);
+            g.fillRect (ui::headerW - 1, top, 1, h);
+            g.setColour (Colour (0xff6a6d72));
+            g.fillRect (ui::headerW / 2 - 14, top + h - 4, 28, 2);        // agarrador de alto
+
+            g.setFont (Font (FontOptions (11.5f, Font::bold)));
+            g.setColour (on ? Theme::get().text : Colours::grey);
+            g.drawText (e.name, 14, top + 5, 182, 16, Justification::left, true);
+
+            g.setColour (on ? Colour (0xff2e9d4f) : Colour (0xff55585d));
+            g.fillRoundedRectangle (202.0f, (float) top + 5.0f, 42.0f, 18.0f, 2.0f);
+            g.setColour (Colours::white);
+            g.setFont (Font (FontOptions (11.0f)));
+            g.drawText (on ? "ON" : "OFF", 202, top + 5, 42, 18, Justification::centred);
+
+            g.setColour (Theme::get().button);
+            g.fillRoundedRectangle (248.0f, (float) top + 5.0f, 46.0f, 18.0f, 2.0f);
+            g.setColour (Colours::white);
+            g.setFont (Font (FontOptions (10.0f)));
+            g.drawText (T ("Ocultar"), 248, top + 5, 46, 18, Justification::centred);
+
+            String line;
+            if (dragEnv == env)          line = envValueText (e, dragValue);
+            else if (e.points.empty())   line = T ("Sin puntos: haz clic en la curva para añadir");
+            else                         line = T ("En el cursor: ") + envValueText (e, e.valueAt (eng.position.load()));
+
+            g.setColour (Colour (0xffe8a23c));
+            g.setFont (Font (FontOptions (11.0f)));
+            g.drawText (line, 14, top + 28, ui::headerW - 22, 14, Justification::left, true);
+
+            g.setColour (Colours::grey);
+            g.setFont (Font (FontOptions (10.0f)));
+            g.drawText (T ("Clic: punto · Arrastrar: mover · Clic dcho: opciones"), 14, top + 46, ui::headerW - 20, 14,
+                        Justification::left, true);
+            top += h;
+        }
+    }
+
     // 'e' viene de la fila (coordenadas de la fila); top0 = y donde empiezan los carriles.
     bool mouseDown (const MouseEvent& e, int top0)
     {
@@ -556,19 +767,20 @@ public:
         if (k < 0) return false;
 
         auto* env = lanes[(size_t) k];
+        const int lx = e.x - owner.viewX();                      // x respecto a la cabecera fija
 
-        if (e.x < ui::headerW && ! e.mods.isPopupMenu() && e.y >= top + env->laneH - 6)    // agarrador: cambia el alto del carril
+        if (lx < ui::headerW && ! e.mods.isPopupMenu() && e.y >= top + env->laneH - 6)    // agarrador: cambia el alto del carril
         {
             resizeEnv = env;
             resizeStartH = env->laneH;
             return true;
         }
 
-        if (e.x < ui::headerW)                                  // cabecera del carril
+        if (lx < ui::headerW)                                   // cabecera del carril
         {
             if (e.mods.isPopupMenu())  showMenu (env, -1);
-            else if (e.x >= 248)       { env->visible = false; owner.clipsChanged(); }
-            else if (e.x >= 202)
+            else if (lx >= 248 && lx < 298) { env->visible = false; owner.clipsChanged(); }
+            else if (lx >= 202 && lx < 248)
             {
                 eng.undoBegin();
                 env->active = ! env->active.load();
@@ -728,15 +940,23 @@ class TrackRow : public Component
 public:
     TrackRow (Engine& e, Track& t, RowOwner& o) : eng (e), track (t), owner (o)
     {
+        setOpaque (true);
+        nameLabel.setFont (Font (FontOptions (12.5f, Font::bold)));
+        nameLabel.setMinimumHorizontalScale (0.8f);
         nameLabel.setText (track.name, dontSendNotification);
         nameLabel.setEditable (false, true);
-        nameLabel.setColour (Label::textColourId, Colours::white);
+        nameLabel.setColour (Label::textColourId, Colour (0xff111214));
+        nameLabel.setColour (Label::textWhenEditingColourId, Colour (0xff111214));
+        nameLabel.setColour (Label::backgroundWhenEditingColourId, Colours::white);
+        nameLabel.setColour (TextEditor::textColourId, Colour (0xff111214));
+        nameLabel.setColour (TextEditor::highlightedTextColourId, Colour (0xff111214));
         nameLabel.onTextChange = [this] { track.name = nameLabel.getText(); };
         addAndMakeVisible (nameLabel);
 
-        setupToggle (btnMute, "M", Colour (0xffd9a400));
-        setupToggle (btnSolo, "S", Colour (0xff2e9d4f));
-        setupToggle (btnArm,  "R", Colour (0xffcc2222));
+        setupToggle (btnMute, "M", Colour (0xffe0802a));
+        setupToggle (btnSolo, "S", Colour (0xffe3c032));
+        setupToggle (btnArm,  "R", Colour (0xffd8342c));
+        btnMute.setTooltip (T ("Mute")); btnSolo.setTooltip (T ("Solo")); btnArm.setTooltip (T ("Armar para grabar"));
         btnMute.setToggleState (track.mute, dontSendNotification);
         btnSolo.setToggleState (track.solo, dontSendNotification);
         btnArm.setToggleState (track.armed, dontSendNotification);
@@ -745,10 +965,16 @@ public:
         btnArm.onClick  = [this] { track.armed = btnArm.getToggleState(); };
 
         btnFx.setButtonText ("FX");
+        btnFx.setTooltip (T ("Inserts: añadir, ordenar y quitar plugins"));
         btnFx.onClick = [this] { owner.showFxMenu (track); };
         addAndMakeVisible (btnFx);
 
-        btnDel.setButtonText ("X");
+        btnOut.setTooltip (T ("Salida principal: Master o un bus"));
+        btnOut.onClick = [this] { owner.showOutputMenu (track, btnOut); };
+        addAndMakeVisible (btnOut);
+
+        btnDel.setTooltip (T ("Quitar pista"));
+        btnDel.setButtonText ("x");
         btnDel.onClick = [this] { owner.removeTrack (track); };
         addAndMakeVisible (btnDel);
 
@@ -760,7 +986,7 @@ public:
         inputBox.setScrollWheelEnabled (false);   // la rueda es para el zoom y el desplazamiento
         addAndMakeVisible (inputBox);
 
-        btnSend.setButtonText (T ("Env"));
+        btnSend.setButtonText (T ("Envíos"));
         btnSend.setTooltip (T ("Salida y envíos a buses (un fader por bus)"));
         btnSend.onClick = [this] { owner.showSendPanel (track, btnSend); };
         addAndMakeVisible (btnSend);
@@ -775,7 +1001,7 @@ public:
         btnInFx.onClick = [this] { owner.showInputFxMenu (track); };
         addAndMakeVisible (btnInFx);
 
-        setupToggle (btnMon, "Monitor", Colour (0xff2a7fd4));
+        setupToggle (btnMon, "I", Colour (0xff2e9d4f));
         btnMon.setToggleState (track.monitor.load(), dontSendNotification);
         btnMon.setTooltip (T ("Escuchar tu voz con los Input FX mientras la pista está armada (usa audífonos para evitar acople)"));
         btnMon.onClick = [this] { track.monitor = btnMon.getToggleState(); };
@@ -789,6 +1015,12 @@ public:
             inputBox.setVisible (false);
         }
 
+        for (auto* b : { &btnMute, &btnSolo, &btnArm, &btnFx, &btnDel, &btnSend, &btnAuto, &btnInFx, &btnMon, &btnOut })
+            b->setWantsKeyboardFocus (false);
+        inputBox.setWantsKeyboardFocus (false);
+        vol.setWantsKeyboardFocus (false);
+        pan.setWantsKeyboardFocus (false);
+
         vol.setSliderStyle (Slider::LinearHorizontal);
         vol.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
         vol.setRange (-60.0, 6.0, 0.1);
@@ -796,7 +1028,11 @@ public:
         vol.setDoubleClickReturnValue (true, 0.0);
         vol.setValue (Decibels::gainToDecibels ((float) track.gain, -60.0f), dontSendNotification);
         vol.setPopupDisplayEnabled (true, true, nullptr);
-        vol.onValueChange = [this] { track.gain = Decibels::decibelsToGain ((float) vol.getValue(), -60.0f); };
+        vol.onValueChange = [this]
+        {
+            track.gain = Decibels::decibelsToGain ((float) vol.getValue(), -60.0f);
+            repaint (owner.viewX(), 0, ui::ctlW, baseH());
+        };
         vol.setScrollWheelEnabled (false);
         addAndMakeVisible (vol);
 
@@ -830,12 +1066,12 @@ public:
         const int x0 = ui::headerW + (int) ((double) c.startSample.load() / eng.sampleRate * owner.pps());
         const int w = (int) ((double) c.audio.getNumSamples() / eng.sampleRate * owner.pps());
         if (w < (which == 0 ? 70 : 100)) return {};
-        return { x0 + 12 + which * (knobD + 4), 4 + 1, knobD, knobD };
+        return { x0 + 6 + which * (knobD + 4), baseH() - 4 - knobD - 1, knobD, knobD };
     }
 
     Clip* knobAt (const MouseEvent& e, int* which = nullptr) const
     {
-        if (e.y > 22) return nullptr;
+        if (e.y < baseH() - 22 || e.y > baseH()) return nullptr;
         for (auto& c : track.clips)
             for (int k = 0; k < 2; ++k)
             {
@@ -892,7 +1128,7 @@ public:
                 {
                     if (auto* s2 = sp.getComponent()) { s2->track.color = c.withAlpha (1.0f).getARGB(); s2->repaint(); }
                 });
-                CallOutBox::launchAsynchronously (std::move (box), self->getScreenBounds().withWidth (ui::headerW).withHeight (28), nullptr);
+                CallOutBox::launchAsynchronously (std::move (box), self->getScreenBounds().withX (self->getScreenX() + self->owner.viewX()).withWidth (ui::ctlW).withHeight (28), nullptr);
                 return;
             }
             self->repaint();
@@ -901,38 +1137,59 @@ public:
     int desiredHeight() const { return baseH() + lanes.height(); }
 
     // Cambiar el tamaño de la pista: arrastra el borde inferior de su cabecera (doble clic = tamaño original)
-    bool onGrip (const MouseEvent& e) const { return e.x < ui::headerW && e.y >= baseH() - 7 && e.y < baseH() + 2; }
+    bool onGrip (const MouseEvent& e) const { return e.x - owner.viewX() < ui::headerW && e.y >= baseH() - 5 && e.y < baseH() + 2; }
     static constexpr int minH = 48, maxH = 400;
 
     void resized() override
     {
-        const bool roomy = baseH() >= 90;       // en pistas bajas se ocultan fader, pan y Input FX
-        vol.setVisible (roomy); pan.setVisible (roomy); btnInFx.setVisible (roomy); btnMon.setVisible (roomy);
-        nameLabel.setBounds (6, 4, 128, 22);
-        btnSend.setBounds (138, 4, 50, 22);
-        btnAuto.setBounds (192, 4, 52, 22);
-        if (track.isBus.load())      // un bus no tiene Solo, Armar ni entrada: los botones van juntos, sin huecos
-        {
-            btnMute.setBounds (6, 30, 32, 24);
-            btnFx.setBounds (42, 30, 48, 24);
-            btnDel.setBounds (94, 30, 32, 24);
-        }
-        else
-        {
-            btnMute.setBounds (6, 30, 32, 24);
-            btnSolo.setBounds (42, 30, 32, 24);
-            btnArm.setBounds (78, 30, 32, 24);
-            btnFx.setBounds (114, 30, 32, 24);
-            btnDel.setBounds (150, 30, 32, 24);
-            inputBox.setBounds (188, 30, 56, 24);
-        }
-        vol.setBounds (6, 58, 150, 18);
-        pan.setBounds (6, 76, 150, 18);
-        btnInFx.setBounds (160, 58, 84, 18);
-        btnMon.setBounds (160, 76, 84, 18);
+        const int x = owner.viewX(), h = baseH();
+        const bool bus = track.isBus.load();
+        const bool mid = h >= 68, tall = h >= 90;
+
+        nameLabel.setBounds (x + 10, 4, ui::ctlW - 36, 19);
+        btnDel.setBounds (x + ui::ctlW - 22, 6, 15, 15);
+
+        int bx = x + 10;
+        auto place = [&] (TextButton& b, int w) { b.setVisible (true); b.setBounds (bx, 26, w, 17); bx += w + 2; };
+        if (! bus) { place (btnArm, 21); place (btnMon, 21); }
+        if (bus) btnSolo.setVisible (false);
+        else     place (btnSolo, 21);
+        place (btnMute, 21);
+        place (btnFx, 25);
+        place (btnAuto, 34);
+        if (bus) { btnArm.setVisible (false); btnMon.setVisible (false); }
+
+        vol.setVisible (mid);
+        pan.setVisible (tall);
+        vol.setBounds (x + 8, 48, 106, 18);
+        pan.setBounds (x + 8, 70, 106, 18);
+
+        const int io = x + ui::ctlW + ui::insW + 3, iw = ui::ioW - 6;
+        auto slot = [] (int i) { return 15 + i * 19; };
+        auto fits = [h] (int y) { return y + 17 <= h - 2; };
+        const int first = bus ? 0 : 1;
+        inputBox.setVisible (! bus && fits (slot (0)));
+        inputBox.setBounds (io, slot (0), iw, 17);
+        btnOut.setVisible (fits (slot (first)));
+        btnOut.setBounds (io, slot (first), iw, 17);
+        btnSend.setVisible (fits (slot (first + 1)));
+        btnSend.setBounds (io, slot (first + 1), iw, 17);
+        btnInFx.setVisible (! bus && fits (slot (3)));
+        btnInFx.setBounds (io, slot (3), iw, 17);
+        updateRouting();
     }
 
-    static Rectangle<int> meterRect() { return { 248, 3, 50, 26 }; }
+    // La vista se desplazó en horizontal: la cabecera la sigue
+    void scrolled()
+    {
+        if (lastViewX == owner.viewX()) return;
+        lastViewX = owner.viewX();
+        resized();
+        repaint();
+    }
+
+    Rectangle<int> meterRect() const { return { owner.viewX() + 120, 66, 42, 26 }; }
+    Rectangle<int> meterBars() const { return { owner.viewX() + ui::ctlW - 12, 26, 9, jmax (10, baseH() - 31) }; }
 
     // Pon el nombre en edición (al crear un bus nuevo)
     void beginRename() { nameLabel.showEditor(); }
@@ -943,28 +1200,27 @@ public:
         if (! vol.isMouseButtonDown())
         {
             const double db = Decibels::gainToDecibels (track.gain.load(), -60.0f);
-            if (std::abs (vol.getValue() - db) > 0.05) vol.setValue (db, dontSendNotification);
+            if (std::abs (vol.getValue() - db) > 0.05) { vol.setValue (db, dontSendNotification); repaint (owner.viewX(), 0, ui::ctlW, baseH()); }
         }
         if (! pan.isMouseButtonDown() && std::abs (pan.getValue() - (double) track.pan.load()) > 0.005)
             pan.setValue (track.pan.load(), dontSendNotification);
         if (btnMute.getToggleState() != track.mute.load()) btnMute.setToggleState (track.mute.load(), dontSendNotification);
         if (btnSolo.getToggleState() != track.solo.load()) btnSolo.setToggleState (track.solo.load(), dontSendNotification);
+        if (! nameLabel.isBeingEdited() && nameLabel.getText() != track.name) nameLabel.setText (track.name, dontSendNotification);
 
         const float l = track.peakL.load(), r = track.peakR.load(), md = track.meter.db.load();
-        if (std::abs (l - lastL) > 0.002f || std::abs (r - lastR) > 0.002f || std::abs (md - lastMeterDb) > 0.05f)
+        if (std::abs (l - lastL) > 0.002f || std::abs (r - lastR) > 0.002f)
         {
-            lastL = l; lastR = r; lastMeterDb = md;
-            repaint (248, 0, 52, baseH());
+            lastL = l; lastR = r;
+            repaint (meterBars());
+        }
+        if (std::abs (md - lastMeterDb) > 0.05f)
+        {
+            lastMeterDb = md;
+            if (baseH() >= 90) repaint (meterRect());
         }
 
-        // "Input FX" se ilumina si la pista tiene efectos de entrada
-        const bool hasIn = ! track.inputPlugins.empty();
-        if (hasIn != lastHasInFx)
-        {
-            lastHasInFx = hasIn;
-            btnInFx.setColour (TextButton::buttonColourId, hasIn ? Colour (0xff2e9d4f) : getLookAndFeel().findColour (TextButton::buttonColourId));
-            btnInFx.setButtonText (hasIn ? "Input FX (" + String ((int) track.inputPlugins.size()) + ")" : String ("Input FX"));
-        }
+        updateRouting();
 
         // el texto de valor de los carriles sigue al cursor
         if (lanes.height() > 0)
@@ -973,164 +1229,238 @@ public:
             if (p != lastPos)
             {
                 lastPos = p;
-                repaint (0, baseH(), ui::headerW, lanes.height());
+                repaint (owner.viewX(), baseH(), ui::headerW, lanes.height());
             }
         }
     }
 
+    // Textos de E/S e inserts: solo se repinta si algo cambió
+    void updateRouting()
+    {
+        auto* out = track.outputBus.load();
+        const String outName = out != nullptr ? out->name : String ("Master");
+        if (btnOut.getButtonText() != outName) btnOut.setButtonText (outName);
+
+        int sends = 0;
+        for (auto& sd : track.sends) if (sd->level.load() > 0.0f) ++sends;
+        const String sendText = sends > 0 ? T ("Envíos (") + String (sends) + ")" : T ("Envíos");
+        if (btnSend.getButtonText() != sendText) btnSend.setButtonText (sendText);
+
+        const int n = (int) track.inputPlugins.size();
+        const String inText = n > 0 ? "Input FX (" + String (n) + ")" : String ("Input FX");
+        if (btnInFx.getButtonText() != inText)
+        {
+            btnInFx.setButtonText (inText);
+            if (n > 0) btnInFx.setColour (TextButton::buttonColourId, Colour (0xff2e7d46));
+            else       btnInFx.removeColour (TextButton::buttonColourId);
+        }
+
+        String sig;
+        for (auto& p : track.plugins) sig << p->getName() << (eng.isFxOff (&track, p.get()) ? "0;" : "1;");
+        if (sig != insertSig) { insertSig = sig; repaint (owner.viewX() + ui::ctlW, 0, ui::insW, baseH()); }
+    }
+
+    int insertCount() const { return jlimit (0, 5, (baseH() - 15) / slotH); }
+
     void paint (Graphics& g) override
     {
-        g.fillAll (Theme::get().bgN (4));
-        const Colour base = track.isBus.load() ? Theme::get().busHeader() : Theme::get().panel;   // buses en morado
-        g.setColour (track.color.load() != 0 ? base.interpolatedWith (trackColour(), 0.35f) : base);
-        g.fillRect (0, 0, ui::headerW, getHeight());
-        if (track.color.load() != 0)
-        {
-            g.setColour (trackColour());
-            g.fillRect (0, 0, 5, getHeight());
-        }
-        if (headerMoved)       // se está moviendo esta pista
-        {
-            g.setColour (Colours::white.withAlpha (0.16f));
-            g.fillRect (0, 0, ui::headerW, getHeight());
-        }
-        g.setColour (Colours::black);
-        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
-        g.drawVerticalLine (ui::headerW - 1, 0.0f, (float) getHeight());
-        g.setColour (Colour (0xff555555));
-        g.fillRect (ui::headerW / 2 - 14, baseH() - 4, 28, 2);        // agarrador de tamaño
-
-        auto bar = [&] (int x, float v)
-        {
-            const float db = Decibels::gainToDecibels (v, -60.0f);
-            const float f = jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
-            const int mh = jmax (20, baseH() - 36);
-            const int h = (int) (f * (float) mh);
-            g.setColour (Colours::black);
-            g.fillRect (x, 32, 14, mh);
-            g.setColour (db > -3.0f ? Colours::red : (db > -12.0f ? Colours::yellow : Colours::limegreen));
-            g.fillRect (x, 32 + mh - h, 14, h);
-        };
-        bar (252, track.peakL.load());
-        bar (272, track.peakR.load());
-        drawMeterReadout (g, meterRect(), track.meter);
-
+        const auto& th = Theme::get();
         const double pps = owner.pps();
+        const int hx = owner.viewX(), h = baseH();
+        const Colour col = displayColour (track, owner.trackIndex (track));
+
+        g.fillAll (th.bg.brighter (0.035f));
+
         const auto visible = g.getClipBounds();
-
-        lanes.paint (g, baseH(), getWidth(), pps, false);   // fondo y cabeceras de los carriles
-        drawGrid (g, pps, visible);
-
-        for (auto& c : track.clips)
+        const bool timelineDirty = visible.getRight() > hx + ui::headerW;
+        if (timelineDirty)
         {
-            const double startSec = (double) c->startSample.load() / eng.sampleRate;
-            const double lenSec = (double) c->audio.getNumSamples() / eng.sampleRate;
-            Rectangle<int> r (ui::headerW + (int) (startSec * pps), 4, jmax (2, (int) (lenSec * pps)), baseH() - 8);
+            lanes.paint (g, h, getWidth(), pps, false);
+            drawTimeGrid (g, owner, pps, visible, getHeight());
 
-            g.setColour (owner.isClipSelected (c.get()) ? Theme::get().accent
-                         : (track.color.load() != 0 ? trackColour().darker (0.35f) : Theme::get().clip));   // seleccionado = naranja
-            g.fillRect (r);
+            for (auto& c : track.clips)
+                paintClip (g, *c, col, visible);
 
-            auto vis = r.getIntersection (visible);
-            if (! vis.isEmpty() && c->thumb != nullptr)
-            {
-                g.setColour (Colours::white.withAlpha (0.85f));
-                const double t0 = (vis.getX() - r.getX()) / pps;
-                const double t1 = (vis.getRight() - r.getX()) / pps;
-                c->thumb->drawChannels (g, vis.withTrimmedTop (16).withTrimmedBottom (2), t0, t1, jlimit (0.0f, 4.0f, c->gain.load()));
-            }
-
-            // fades: zona oscurecida + línea de la rampa + tirador para arrastrar
-            const int total = c->audio.getNumSamples();
-            const int fiW = (int) ((double) jlimit (0, total, c->fadeInSamples.load()) / eng.sampleRate * pps);
-            const int foW = (int) ((double) jlimit (0, total, c->fadeOutSamples.load()) / eng.sampleRate * pps);
-            g.setColour (Colours::black.withAlpha (0.45f));
-            if (fiW > 0)
-            {
-                Path p;
-                p.addTriangle ((float) r.getX(), (float) r.getY(), (float) (r.getX() + fiW), (float) r.getY(), (float) r.getX(), (float) r.getBottom());
-                g.fillPath (p);
-            }
-            if (foW > 0)
-            {
-                Path p;
-                p.addTriangle ((float) r.getRight(), (float) r.getY(), (float) (r.getRight() - foW), (float) r.getY(), (float) r.getRight(), (float) r.getBottom());
-                g.fillPath (p);
-            }
-            g.setColour (Colours::orange);
-            if (fiW > 0) g.drawLine ((float) r.getX(), (float) r.getBottom(), (float) (r.getX() + fiW), (float) r.getY(), 1.5f);
-            if (foW > 0) g.drawLine ((float) (r.getRight() - foW), (float) r.getY(), (float) r.getRight(), (float) r.getBottom(), 1.5f);
-            if (trimClip == c.get())     // recorte en curso: oscurece lo que se va a quitar y marca el borde
-            {
-                const int tsX = ui::headerW + (int) ((double) trimStart / eng.sampleRate * pps);
-                const int teX = ui::headerW + (int) ((double) trimEnd / eng.sampleRate * pps);
-                g.setColour (Colours::black.withAlpha (0.65f));
-                if (tsX > r.getX())     g.fillRect (r.getX(), r.getY(), tsX - r.getX(), r.getHeight());
-                if (teX < r.getRight()) g.fillRect (teX, r.getY(), r.getRight() - teX, r.getHeight());
-                g.setColour (Colours::yellow);
-                g.drawVerticalLine (trimIsLeft ? tsX : teX, (float) r.getY(), (float) r.getBottom());
-            }
-
-            g.setColour (Colours::white);
-            g.fillRect (r.getX() + fiW - 4, r.getY(), 8, 8);                    // tirador fade in
-            g.fillRect (r.getRight() - foW - 4, r.getY(), 8, 8);                // tirador fade out
-
-            // perilla de volumen del clip
-            const auto kr = knobRect (*c);
-            if (! kr.isEmpty())
-            {
-                const bool changed = std::abs (c->gain.load() - 1.0f) > 0.001f;
-                const auto kf = kr.toFloat();
-                g.setColour (Colour (0xff1b1b1b));
-                g.fillEllipse (kf);
-                g.setColour (changed ? Colours::orange : Colours::white.withAlpha (0.85f));
-                g.drawEllipse (kf.reduced (0.5f), 1.2f);
-                const double norm = jlimit (0.0, 1.0, (clipDb (*c) + 60.0) / 72.0);
-                const float ang = (float) ((norm - 0.5) * 1.5 * MathConstants<double>::pi);     // -135° .. +135°
-                const auto ctr = kf.getCentre();
-                g.drawLine (ctr.x, ctr.y, ctr.x + std::sin (ang) * 5.0f, ctr.y - std::cos (ang) * 5.0f, 1.6f);
-            }
-
-            // perilla de tono del clip
-            const auto pr = knobRect (*c, 1);
-            const float sp = shownPitch (*c);
-            if (! pr.isEmpty())
-            {
-                const auto pf = pr.toFloat();
-                g.setColour (Colour (0xff1b1b1b));
-                g.fillEllipse (pf);
-                g.setColour (std::abs (sp) > 0.004f ? Colour (0xff4fc3f7) : Colours::white.withAlpha (0.85f));
-                g.drawEllipse (pf.reduced (0.5f), 1.2f);
-                const double pn = jlimit (0.0, 1.0, ((double) sp + 12.0) / 24.0);
-                const float pa = (float) ((pn - 0.5) * 1.5 * MathConstants<double>::pi);
-                const auto pc = pf.getCentre();
-                g.drawLine (pc.x, pc.y, pc.x + std::sin (pa) * 5.0f, pc.y - std::cos (pa) * 5.0f, 1.6f);
-            }
-
-            String label = c->name;
-            if (! kr.isEmpty() && std::abs (c->gain.load() - 1.0f) > 0.001f)
-                label << (c->gain.load() <= 0.0f ? String (" · -inf dB") : String (" · ") + String (clipDb (*c), 1) + " dB");
-            if (! pr.isEmpty() && std::abs (sp) > 0.004f)
-                label << " · " << (sp > 0 ? "+" : "") << String (sp, 2) << " st";
-
-            g.setColour (Colours::white);
-            g.setFont (12.0f);
-            const int textX = r.getX() + (kr.isEmpty() ? 14 : (pr.isEmpty() ? 14 + knobD + 4 : 14 + 2 * (knobD + 4)));
-            g.drawText (label, textX, r.getY() + 1, jmax (10, r.getRight() - textX - 14), 14, Justification::left, true);
-            g.setColour (Colours::black.withAlpha (0.6f));
-            g.drawRect (r);
+            lanes.paint (g, h, getWidth(), pps, true);
         }
 
-        lanes.paint (g, baseH(), getWidth(), pps, true);    // curvas y puntos encima de todo
+        if (visible.getX() < hx + ui::headerW)
+        {
+            paintHeader (g, col);
+            lanes.paintHeaders (g, h, hx);
+        }
 
         g.setColour (Colours::black);
-        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+        g.fillRect (0, getHeight() - 1, getWidth(), 1);
+    }
+
+    void paintHeader (Graphics& g, Colour col)
+    {
+        const auto& th = Theme::get();
+        const int hx = owner.viewX(), h = baseH();
+        const bool bus = track.isBus.load();
+
+        g.setColour (headerMoved ? th.panel.brighter (0.2f) : th.panel);
+        g.fillRect (hx, 0, ui::headerW, h);
+        g.setColour (col);
+        g.fillRect (hx, 0, 6, h);
+
+        // placa del nombre
+        g.setColour (col.interpolatedWith (Colours::white, 0.55f));
+        g.fillRect (hx + 9, 4, ui::ctlW - 12, 19);
+
+        g.setColour (Colours::black.withAlpha (0.7f));
+        g.fillRect (hx + ui::ctlW - 1, 0, 1, h);
+        g.fillRect (hx + ui::ctlW + ui::insW - 1, 0, 1, h);
+        g.fillRect (hx + ui::headerW - 2, 0, 2, h);
+
+        // valores de volumen y pan
+        g.setFont (Font (FontOptions (10.5f)));
+        g.setColour (th.text.withAlpha (0.85f));
+        if (h >= 68)
+        {
+            const double db = Decibels::gainToDecibels (track.gain.load(), -60.0f);
+            g.drawText (db <= -59.9 ? String ("-inf dB") : String (db, 1) + " dB", hx + 116, 50, 48, 14, Justification::centred);
+        }
+        if (h >= 90) drawMeterReadout (g, meterRect(), track.meter);
+        drawStereoMeter (g, meterBars(), track.peakL.load(), track.peakR.load());
+
+        // inserts
+        const int ix = hx + ui::ctlW;
+        g.setFont (Font (FontOptions (9.5f, Font::bold)));
+        g.setColour (th.text.withAlpha (0.55f));
+        g.drawText (T ("INSERTS"), ix, 1, ui::insW, 13, Justification::centred);
+        for (int i = 0; i < insertCount(); ++i)
+        {
+            const bool used = i < (int) track.plugins.size();
+            const bool more = i == insertCount() - 1 && (int) track.plugins.size() > insertCount();
+            drawSlot (g, insertSlot (ix, ui::insW, i), i,
+                      more ? T ("+") + String ((int) track.plugins.size() - i) + T (" más") : (used ? track.plugins[(size_t) i]->getName() : String()),
+                      used && ! more && eng.isFxOff (&track, track.plugins[(size_t) i].get()));
+        }
+        g.setFont (Font (FontOptions (9.5f, Font::bold)));
+        g.setColour (th.text.withAlpha (0.55f));
+        g.drawText (bus ? "BUS" : "E / S", ix + ui::insW, 1, ui::ioW, 13, Justification::centred);
+
+        g.setColour (Colour (0xff6a6d72));
+        g.fillRect (hx + ui::ctlW / 2 - 14, h - 3, 28, 2);        // agarrador de tamaño
+    }
+
+    void paintClip (Graphics& g, const Clip& cr, Colour col, Rectangle<int> visible)
+    {
+        const double pps = owner.pps();
+        const int h = baseH();
+        const Clip* c = &cr;
+        const double startSec = (double) c->startSample.load() / eng.sampleRate;
+        const double lenSec = (double) c->audio.getNumSamples() / eng.sampleRate;
+        Rectangle<int> r (ui::headerW + (int) (startSec * pps), 2, jmax (2, (int) (lenSec * pps)), h - 5);
+        if (! r.intersects (visible.expanded (20, 0))) return;
+
+        // seleccionado = región invertida (fondo claro, onda oscura), como en una consola de edición
+        const bool sel = owner.isClipSelected (c);
+        const Colour body = sel ? col.interpolatedWith (Colours::white, 0.72f) : col;
+        const Colour ink = col.darker (2.2f);
+
+        g.setColour (body);
+        g.fillRect (r);
+
+        const bool named = h >= 40;
+        auto vis = r.getIntersection (visible);
+        if (! vis.isEmpty() && c->thumb != nullptr)
+        {
+            g.setColour (ink);
+            const double t0 = (vis.getX() - r.getX()) / pps;
+            const double t1 = (vis.getRight() - r.getX()) / pps;
+            c->thumb->drawChannels (g, vis.withTrimmedTop (named ? 15 : 2).withTrimmedBottom (2), t0, t1,
+                                    jlimit (0.0f, 4.0f, c->gain.load()));
+        }
+
+        const int total = c->audio.getNumSamples();
+        const int fiW = (int) ((double) jlimit (0, total, c->fadeInSamples.load()) / eng.sampleRate * pps);
+        const int foW = (int) ((double) jlimit (0, total, c->fadeOutSamples.load()) / eng.sampleRate * pps);
+        g.setColour (Colours::black.withAlpha (0.35f));
+        if (fiW > 0)
+        {
+            Path p;
+            p.addTriangle ((float) r.getX(), (float) r.getY(), (float) (r.getX() + fiW), (float) r.getY(), (float) r.getX(), (float) r.getBottom());
+            g.fillPath (p);
+        }
+        if (foW > 0)
+        {
+            Path p;
+            p.addTriangle ((float) r.getRight(), (float) r.getY(), (float) (r.getRight() - foW), (float) r.getY(), (float) r.getRight(), (float) r.getBottom());
+            g.fillPath (p);
+        }
+        g.setColour (Colour (0xff101113));
+        if (fiW > 0) g.drawLine ((float) r.getX(), (float) r.getBottom(), (float) (r.getX() + fiW), (float) r.getY(), 1.5f);
+        if (foW > 0) g.drawLine ((float) (r.getRight() - foW), (float) r.getY(), (float) r.getRight(), (float) r.getBottom(), 1.5f);
+
+        if (trimClip == c)     // recorte en curso: oscurece lo que se va a quitar y marca el borde
+        {
+            const int tsX = ui::headerW + (int) ((double) trimStart / eng.sampleRate * pps);
+            const int teX = ui::headerW + (int) ((double) trimEnd / eng.sampleRate * pps);
+            g.setColour (Colours::black.withAlpha (0.65f));
+            if (tsX > r.getX())     g.fillRect (r.getX(), r.getY(), tsX - r.getX(), r.getHeight());
+            if (teX < r.getRight()) g.fillRect (teX, r.getY(), r.getRight() - teX, r.getHeight());
+            g.setColour (Colours::yellow);
+            g.drawVerticalLine (trimIsLeft ? tsX : teX, (float) r.getY(), (float) r.getBottom());
+        }
+
+        const float sp = shownPitch (*c);
+        const auto kr = knobRect (*c);
+        const auto pr = knobRect (*c, 1);
+
+        if (named && r.getWidth() > 24)        // etiqueta con el nombre, arriba a la izquierda
+        {
+            String label = c->name;
+            if (std::abs (c->gain.load() - 1.0f) > 0.001f)
+                label << (c->gain.load() <= 0.0f ? String ("  -inf dB") : String ("  ") + String (clipDb (*c), 1) + " dB");
+            if (std::abs (sp) > 0.004f)
+                label << "  " << (sp > 0 ? "+" : "") << String (sp, 2) << " st";
+
+            const Font f (FontOptions (11.0f, Font::bold));
+            g.setFont (f);
+            const int tw = jmin (r.getWidth() - 14, (int) GlyphArrangement::getStringWidth (f, label) + 10);
+            if (tw > 8)
+            {
+                Rectangle<int> tag (r.getX() + 6, r.getY() + 1, tw, 13);
+                g.setColour (sel ? Colour (0xff101113) : Colours::white.withAlpha (0.82f));
+                g.fillRect (tag);
+                g.setColour (sel ? Colours::white : Colour (0xff101113));
+                g.drawText (label, tag.reduced (4, 0), Justification::centredLeft, true);
+            }
+        }
+
+        // tiradores de fade
+        g.setColour (Colours::white);
+        g.fillRect (r.getX() + fiW - 3, r.getY(), 6, 6);
+        g.fillRect (r.getRight() - foW - 3, r.getY(), 6, 6);
+
+        auto drawKnob = [&] (Rectangle<int> rc, double norm, bool changed, Colour mark)
+        {
+            const auto kf = rc.toFloat();
+            g.setColour (Colour (0xff17181a));
+            g.fillEllipse (kf);
+            g.setColour (changed ? mark : Colours::white.withAlpha (0.8f));
+            g.drawEllipse (kf.reduced (0.5f), 1.2f);
+            const float ang = (float) ((norm - 0.5) * 1.5 * MathConstants<double>::pi);     // -135° .. +135°
+            const auto ctr = kf.getCentre();
+            g.drawLine (ctr.x, ctr.y, ctr.x + std::sin (ang) * 5.0f, ctr.y - std::cos (ang) * 5.0f, 1.6f);
+        };
+        if (! kr.isEmpty())     // volumen del clip
+            drawKnob (kr, jlimit (0.0, 1.0, (clipDb (*c) + 60.0) / 72.0), std::abs (c->gain.load() - 1.0f) > 0.001f, Colours::orange);
+        if (! pr.isEmpty())     // tono del clip
+            drawKnob (pr, jlimit (0.0, 1.0, ((double) sp + 12.0) / 24.0), std::abs (sp) > 0.004f, Colour (0xff4fc3f7));
+
+        g.setColour (sel ? Colours::white : Colours::black.withAlpha (0.7f));
+        g.drawRect (r);
     }
 
     void mouseMove (const MouseEvent& e) override
     {
         MouseCursor::StandardCursorType cur = MouseCursor::NormalCursor;
         if (onGrip (e) || lanes.onGrip (e, baseH())) { setMouseCursor (MouseCursor::UpDownResizeCursor); return; }
+        if (e.x < owner.viewX() + ui::headerW) { setMouseCursor (cur); return; }
         if (e.x >= ui::headerW && e.y < baseH() && knobAt (e) != nullptr) { setMouseCursor (MouseCursor::UpDownResizeCursor); return; }
         if (e.x >= ui::headerW && e.y < baseH())
         {
@@ -1162,13 +1492,25 @@ public:
         emptyDown = false;
         groupDrag = false;
         if (e.y >= baseH()) { lanes.mouseDown (e, baseH()); return; }   // zona de carriles
-        if (e.x < ui::headerW)
+        if (e.x - owner.viewX() < ui::headerW)
         {
+            const int ix = owner.viewX() + ui::ctlW;
             if (e.mods.isPopupMenu()) showColourMenu();
-            else if (meterRect().contains (e.getPosition()))
+            else if (baseH() >= 90 && meterRect().contains (e.getPosition()))
             {
                 cycleMeterMode (track.meter);           // clic en el medidor: Peak -> RMS -> LUFS
                 repaint (meterRect().expanded (2));
+            }
+            else if (e.x >= ix && e.x < ix + ui::insW)  // columna de inserts
+            {
+                for (int i = 0; i < insertCount(); ++i)
+                    if (insertSlot (ix, ui::insW, i).contains (e.getPosition()))
+                    {
+                        const bool more = i == insertCount() - 1 && (int) track.plugins.size() > insertCount();
+                        if (i < (int) track.plugins.size() && ! more) owner.openPluginEditor (*track.plugins[(size_t) i]);
+                        else owner.showFxMenu (track);
+                        return;
+                    }
             }
             else if (e.mods.isCtrlDown() || e.mods.isCommandDown()) { owner.duplicateTrackRow (track); return; }   // Ctrl + clic: duplicar la pista
             else { headerDrag = true; headerMoved = false; }      // clic en la cabecera: arrastra para cambiar de lugar
@@ -1679,8 +2021,9 @@ private:
     RowOwner& owner;
 
     Label nameLabel;
-    TextButton btnMute, btnSolo, btnArm, btnFx, btnDel, btnSend, btnAuto, btnInFx, btnMon;
-    bool lastHasInFx = false;
+    TextButton btnMute, btnSolo, btnArm, btnFx, btnDel, btnSend, btnAuto, btnInFx, btnMon, btnOut;
+    String insertSig;
+    int lastViewX = 0;
     Slider vol, pan;
     ComboBox inputBox;
     EnvLanes lanes { eng, owner, *this, &track };
@@ -1712,79 +2055,9 @@ private:
 class TimelineContent : public Component
 {
 public:
-    std::function<double()> getPps;
-    std::function<double()> getBeatSec;
-    std::function<void (int)> onRulerClick;
-    std::function<void (int, int)> onRulerDrag;           // arrastrar en la regla = elegir región de bucle
     std::function<void (float, int)> onZoomWheel;         // Ctrl + rueda
 
-    void paint (Graphics& g) override
-    {
-        g.fillAll (Theme::get().bgN (2));
-        const auto clip = g.getClipBounds();
-        if (clip.getY() >= ui::rulerH || ! getPps || ! getBeatSec) return;
-
-        g.setColour (Colour (0xff262626));
-        g.fillRect (0, 0, getWidth(), ui::rulerH);
-
-        // La regla marca compases (números) y tiempos (rayitas) según el tempo del proyecto.
-        const double pps = getPps();
-        const double beatPx = getBeatSec() * pps;
-        const double barPx = beatPx * 4.0;
-
-        int barStep = 1;
-        while (barPx * barStep < 44.0) barStep *= 2;      // muy alejado: números cada 2, 4, 8... compases
-
-        g.setFont (11.0f);
-
-        if (beatPx >= 10.0)
-        {
-            const int firstBeat = jmax (0, (int) ((clip.getX() - ui::headerW) / beatPx) - 1);
-            for (int b = firstBeat;; ++b)
-            {
-                const int x = ui::headerW + (int) (b * beatPx);
-                if (x > clip.getRight()) break;
-                if (b % 4 == 0) continue;
-
-                g.setColour (Colour (0xff6a6a6a));
-                g.drawVerticalLine (x, (float) ui::rulerH - 6.0f, (float) ui::rulerH);
-            }
-        }
-
-        const int firstBar = jmax (0, (int) ((clip.getX() - ui::headerW) / barPx) - 1);
-        for (int bar = firstBar;; ++bar)
-        {
-            const int x = ui::headerW + (int) (bar * barPx);
-            if (x > clip.getRight()) break;
-
-            g.setColour (Colours::grey);
-            g.drawVerticalLine (x, (float) ui::rulerH - 14.0f, (float) ui::rulerH);
-
-            if (bar % barStep == 0)
-            {
-                g.setColour (Colours::lightgrey);
-                g.drawText (String (bar + 1), x + 3, 2, 50, 14, Justification::left);
-            }
-        }
-    }
-
-    void mouseDown (const MouseEvent& e) override
-    {
-        rulerDownX = -1;
-        if (e.y < ui::rulerH && e.x >= ui::headerW && onRulerClick)
-        {
-            rulerDownX = e.x;
-            onRulerClick (e.x);
-        }
-    }
-
-    void mouseDrag (const MouseEvent& e) override
-    {
-        if (rulerDownX >= 0 && std::abs (e.x - rulerDownX) > 4 && onRulerDrag)
-            onRulerDrag (rulerDownX, e.x);
-    }
-
-    void mouseUp (const MouseEvent&) override { rulerDownX = -1; }
+    void paint (Graphics& g) override { g.fillAll (Theme::get().bg); }
 
     void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w) override
     {
@@ -1793,9 +2066,144 @@ public:
         else
             Component::mouseWheelMove (e, w);     // sin Ctrl: desplaza la vista como siempre
     }
+};
+
+// Área desplazable: avisa cuando cambia la vista para que las cabeceras y las reglas la sigan
+class TimelineViewport : public Viewport
+{
+public:
+    std::function<void()> onMoved;
+    void visibleAreaChanged (const Rectangle<int>&) override { if (onMoved) onMoved(); }
+};
+
+// ---------------------------------------------------------------------------
+// Reglas fijas sobre el área de edición: compases|tiempos, min:seg, bucle, selección y cursor
+// ---------------------------------------------------------------------------
+class RulerBar : public Component
+{
+public:
+    RulerBar (Engine& e) : eng (e) { setOpaque (true); }
+
+    std::function<double()> getPps, getBeatSec;
+    std::function<int()> getViewX;
+    std::function<void (int)> onClick;                    // x en coordenadas del contenido
+    std::function<void (int, int)> onDrag;                // arrastrar en la regla = región de bucle
+    std::function<void (float, int)> onZoomWheel;
+
+    void paint (Graphics& g) override
+    {
+        const auto& th = Theme::get();
+        const int H = getHeight(), half = H / 2, vx = getViewX();
+        const double pps = getPps(), beatPx = getBeatSec() * pps, barPx = beatPx * 4.0;
+
+        g.fillAll (th.panel.darker (0.25f));
+        g.setColour (Colours::black);
+        g.fillRect (0, half, getWidth(), 1);
+        g.fillRect (0, H - 1, getWidth(), 1);
+
+        {
+            Graphics::ScopedSaveState save (g);
+            g.reduceClipRegion (ui::headerW, 0, getWidth() - ui::headerW, H);
+            const auto toX = [this, vx, pps] (int64 s) { return ui::headerW + (int) ((double) s / eng.sampleRate * pps) - vx; };
+
+            const int64 ls = eng.loopStart.load(), le = eng.loopEnd.load();
+            if (le > ls)
+            {
+                g.setColour ((eng.loopOn.load() ? Colours::gold : Colours::grey).withAlpha (0.55f));
+                g.fillRect (toX (ls), half - 6, toX (le) - toX (ls), 5);
+            }
+            const int64 ss = eng.selStart.load(), se = eng.selEnd.load();
+            if (se > ss)
+            {
+                g.setColour (th.accent.withAlpha (0.55f));
+                g.fillRect (toX (ss), half + 1, toX (se) - toX (ss), half - 2);
+            }
+
+            g.setFont (Font (FontOptions (10.5f)));
+
+            // fila 1: compases y tiempos
+            int barStep = 1;
+            while (barPx * barStep < 40.0) barStep *= 2;
+            if (beatPx >= 8.0)
+                for (int b = jmax (0, (int) (vx / beatPx) - 1);; ++b)
+                {
+                    const int x = ui::headerW + (int) (b * beatPx) - vx;
+                    if (x > getWidth()) break;
+                    g.setColour (th.text.withAlpha (0.35f));
+                    g.fillRect (x, half - 5, 1, 4);
+                }
+            for (int bar = jmax (0, (int) (vx / barPx) - 1);; ++bar)
+            {
+                const int x = ui::headerW + (int) (bar * barPx) - vx;
+                if (x > getWidth()) break;
+                if (bar % barStep != 0) continue;
+                g.setColour (th.text.withAlpha (0.7f));
+                g.fillRect (x, 4, 1, half - 5);
+                g.drawText (String (bar + 1), x + 4, 2, 48, 13, Justification::left);
+            }
+
+            // fila 2: minutos y segundos
+            static const double steps[] = { 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600 };
+            double step = 600.0;
+            for (double st : steps) if (st * pps >= 64.0) { step = st; break; }
+            for (int i = jmax (0, (int) (vx / (step * pps)) - 1);; ++i)
+            {
+                const double t = i * step;
+                const int x = ui::headerW + (int) (t * pps) - vx;
+                if (x > getWidth()) break;
+                String label = String ((int) t / 60) + ":" + String ((int) t % 60).paddedLeft ('0', 2);
+                if (step < 1.0) label << "." << String ((int) std::round (std::fmod (t, 1.0) * 100.0)).paddedLeft ('0', 2);
+                g.setColour (th.text.withAlpha (0.55f));
+                g.fillRect (x, half + 3, 1, half - 4);
+                g.drawText (label, x + 4, half + 2, 56, 14, Justification::left);
+            }
+
+            // cursor
+            const float cx = (float) toX (eng.position.load());
+            Path tri;
+            tri.addTriangle (cx - 5.0f, (float) half + 3.0f, cx + 5.0f, (float) half + 3.0f, cx, (float) half + 10.0f);
+            g.setColour (Colours::white);
+            g.fillPath (tri);
+            g.fillRect (cx, (float) half + 3.0f, 1.0f, (float) half - 3.0f);
+        }
+
+        // rótulos de las columnas
+        g.setFont (Font (FontOptions (10.5f, Font::bold)));
+        g.setColour (th.text.withAlpha (0.75f));
+        g.drawText (T ("Compases | Tiempos"), ui::ctlW - 140, 0, 132, half, Justification::centredRight);
+        g.drawText (T ("Min : Seg"), ui::ctlW - 140, half, 132, half, Justification::centredRight);
+        g.drawText ("PISTAS", 8, 0, 60, half, Justification::centredLeft);
+        g.drawText ("INSERTS", ui::ctlW, half, ui::insW, half, Justification::centred);
+        g.drawText ("E / S", ui::ctlW + ui::insW, half, ui::ioW, half, Justification::centred);
+        g.setColour (Colours::black);
+        g.fillRect (ui::ctlW, half, 1, half);
+        g.fillRect (ui::ctlW + ui::insW, half, 1, half);
+        g.fillRect (ui::headerW - 1, 0, 1, H);
+    }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        downX = -1;
+        if (e.x >= ui::headerW && onClick)
+        {
+            downX = e.x + getViewX();
+            onClick (downX);
+        }
+    }
+    void mouseDrag (const MouseEvent& e) override
+    {
+        const int x = e.x + getViewX();
+        if (downX >= 0 && std::abs (x - downX) > 4 && onDrag) onDrag (downX, x);
+    }
+    void mouseUp (const MouseEvent&) override { downX = -1; }
+    void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w) override
+    {
+        if (e.mods.isCtrlDown() && onZoomWheel) onZoomWheel (w.deltaY, e.x + getViewX());
+    }
 
 private:
-    int rulerDownX = -1;
+    Engine& eng;
+    int downX = -1;
 };
 
 class Playhead : public Component
@@ -1804,7 +2212,7 @@ public:
     Playhead() { setInterceptsMouseClicks (false, false); }
     void paint (Graphics& g) override
     {
-        g.setColour (Colours::orangered);
+        g.setColour (Colour (0xfff2f4f6));
         g.fillRect (1, 0, 1, getHeight());
     }
 };
@@ -1813,6 +2221,7 @@ public:
 class LoopOverlay : public Component
 {
 public:
+    std::function<int()> getViewX;
     LoopOverlay (Engine& e, std::function<double()> p) : eng (e), pps (std::move (p))
     {
         setInterceptsMouseClicks (false, false);
@@ -1827,11 +2236,11 @@ public:
         const int x0 = ui::headerW + (int) ((double) s / eng.sampleRate * p);
         const int x1 = ui::headerW + (int) ((double) en / eng.sampleRate * p);
         const Colour col = eng.loopOn.load() ? Colours::gold : Colours::grey;
+        if (getViewX) g.reduceClipRegion (getViewX() + ui::headerW, 0, getWidth(), getHeight());
 
-        g.setColour (col.withAlpha (0.12f));
+        g.setColour (col.withAlpha (0.07f));
         g.fillRect (x0, 0, x1 - x0, getHeight());
-        g.setColour (col.withAlpha (0.85f));
-        g.fillRect (x0, ui::rulerH - 6, x1 - x0, 6);
+        g.setColour (col.withAlpha (0.55f));
         g.drawVerticalLine (x0, 0.0f, (float) getHeight());
         g.drawVerticalLine (x1, 0.0f, (float) getHeight());
     }
@@ -1845,6 +2254,7 @@ private:
 class SelectionOverlay : public Component
 {
 public:
+    std::function<int()> getViewX;
     SelectionOverlay (Engine& e, std::function<double()> p) : eng (e), pps (std::move (p))
     {
         setInterceptsMouseClicks (false, false);
@@ -1859,18 +2269,13 @@ public:
         const int x0 = ui::headerW + (int) ((double) s / eng.sampleRate * p);
         const int x1 = ui::headerW + (int) ((double) en / eng.sampleRate * p);
         const Colour col (0xff3aa0ff);
+        if (getViewX) g.reduceClipRegion (getViewX() + ui::headerW, 0, getWidth(), getHeight());
 
-        g.setColour (col.withAlpha (0.16f));
+        g.setColour (col.withAlpha (0.18f));
         g.fillRect (x0, 0, x1 - x0, getHeight());
         g.setColour (col.withAlpha (0.9f));
-        g.fillRect (x0, ui::rulerH - 6, x1 - x0, 6);
         g.drawVerticalLine (x0, 0.0f, (float) getHeight());
         g.drawVerticalLine (x1, 0.0f, (float) getHeight());
-
-        const double secs = (double) (en - s) / eng.sampleRate;
-        g.setColour (Colours::white);
-        g.setFont (11.0f);
-        g.drawText (String (secs, 2) + " s", x0 + 4, 2, 90, 14, Justification::left);
     }
 
 private:
@@ -2043,24 +2448,33 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Mezclador: una tira por pista y por bus (fader, pan, mute, solo, medidor, envíos) y el Master
+// Mezclador: canales verticales (inserts, envíos, E/S, pan, mute/solo, fader y medidor) y Master aparte
 // ---------------------------------------------------------------------------
+struct MixerCallbacks
+{
+    std::function<void (Track&, Component&)> sends, output;
+    std::function<void (Track*)> fx, automation;          // nullptr = Master
+    std::function<void (AudioPluginInstance&)> openPlugin;
+    std::function<void (double)> masterDb;
+};
+
 class MixerStrip : public Component
 {
 public:
-    static constexpr int stripW = 88;
+    static constexpr int stripW = 94, masterW = 112;
 
     // track == nullptr: tira del Master
-    MixerStrip (Engine& e, Track* t, std::function<void (Track&, Component&)> sendFn, std::function<void (double)> masterFn)
-        : eng (e), track (t), onMasterDb (std::move (masterFn))
+    MixerStrip (Engine& e, Track* t, int idx, const MixerCallbacks& c) : eng (e), track (t), index (idx), cb (c)
     {
+        setOpaque (true);
         const bool master = track == nullptr;
-        const bool bus = track != nullptr && track->isBus.load();
+        const bool bus = ! master && track->isBus.load();
 
         nameLabel.setText (master ? String ("MASTER") : track->name, dontSendNotification);
         nameLabel.setJustificationType (Justification::centred);
-        nameLabel.setColour (Label::textColourId, Colours::white);
+        nameLabel.setColour (Label::textColourId, Colour (0xff111214));
         nameLabel.setFont (Font (FontOptions (12.0f, Font::bold)));
+        nameLabel.setMinimumHorizontalScale (0.7f);
         addAndMakeVisible (nameLabel);
 
         fader.setSliderStyle (Slider::LinearVertical);
@@ -2077,7 +2491,7 @@ public:
             if (track == nullptr)
             {
                 eng.masterGain = gn;
-                if (onMasterDb) onMasterDb (db);
+                if (cb.masterDb) cb.masterDb (db);
             }
             else if (eng.hasTrack (track))
                 track->gain = gn;
@@ -2087,38 +2501,41 @@ public:
 
         dbLabel.setJustificationType (Justification::centred);
         dbLabel.setFont (Font (FontOptions (11.0f)));
-        dbLabel.setColour (Label::textColourId, Colours::lightgrey);
         addAndMakeVisible (dbLabel);
+
+        btnAuto.setButtonText ("AUTO");
+        btnAuto.onClick = [this] { if (track == nullptr || eng.hasTrack (track)) cb.automation (track); };
+        addAndMakeVisible (btnAuto);
 
         if (! master)
         {
-            pan.setSliderStyle (Slider::LinearHorizontal);
+            pan.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+            pan.setRotaryParameters (MathConstants<float>::pi * 1.25f, MathConstants<float>::pi * 2.75f, true);
             pan.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
             pan.setRange (-1.0, 1.0, 0.01);
             pan.setDoubleClickReturnValue (true, 0.0);
             pan.setScrollWheelEnabled (false);
             pan.setPopupDisplayEnabled (true, true, nullptr);
-            pan.onValueChange = [this] { if (eng.hasTrack (track)) track->pan = (float) pan.getValue(); };
+            pan.onValueChange = [this] { if (eng.hasTrack (track)) track->pan = (float) pan.getValue(); repaint(); };
             addAndMakeVisible (pan);
 
-            btnEnv.setButtonText (T ("Envíos"));
-            btnEnv.setTooltip (T ("Salida y envíos a buses"));
-            btnEnv.onClick = [this, sendFn] { if (eng.hasTrack (track)) sendFn (*track, btnEnv); };
-            addAndMakeVisible (btnEnv);
+            btnOut.onClick = [this] { if (eng.hasTrack (track)) cb.output (*track, btnOut); };
+            addAndMakeVisible (btnOut);
 
-            btnM.setButtonText ("M");
-            btnM.setClickingTogglesState (true);
-            btnM.setColour (TextButton::buttonOnColourId, Colour (0xffd9a400));
-            btnM.onClick = [this] { if (eng.hasTrack (track)) track->mute = btnM.getToggleState(); };
-            addAndMakeVisible (btnM);
-
+            auto toggle = [this] (TextButton& b, const char* text, Colour on, std::function<void (bool)> fn)
+            {
+                b.setButtonText (text);
+                b.setClickingTogglesState (true);
+                b.setColour (TextButton::buttonOnColourId, on);
+                b.onClick = [this, &b, fn] { if (eng.hasTrack (track)) fn (b.getToggleState()); };
+                addAndMakeVisible (b);
+            };
+            toggle (btnM, "M", Colour (0xffe0802a), [this] (bool v) { track->mute = v; });
             if (! bus)
             {
-                btnS.setButtonText ("S");
-                btnS.setClickingTogglesState (true);
-                btnS.setColour (TextButton::buttonOnColourId, Colour (0xff2e9d4f));
-                btnS.onClick = [this] { if (eng.hasTrack (track)) track->solo = btnS.getToggleState(); };
-                addAndMakeVisible (btnS);
+                toggle (btnS, "S", Colour (0xffe3c032), [this] (bool v) { track->solo = v; });
+                toggle (btnR, "R", Colour (0xffd8342c), [this] (bool v) { track->armed = v; });
+                toggle (btnI, "I", Colour (0xff2e9d4f), [this] (bool v) { track->monitor = v; });
             }
         }
 
@@ -2127,22 +2544,40 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (4);
-        nameLabel.setBounds (r.removeFromTop (20));
+        auto r = getLocalBounds().reduced (3, 0);
+        r.removeFromTop (7);
+        const int H = getHeight();
+        const int slots = H >= 600 ? 5 : (H >= 520 ? 4 : 3);
+        insertArea = r.removeFromTop (13 + slots * slotH + 2);
+        sendArea = r.removeFromTop (13 + slots * slotH + 2);
+        ioArea = r.removeFromTop (35);
+        if (track != nullptr) btnOut.setBounds (ioArea.withTrimmedTop (16).withHeight (17));
+        btnAuto.setBounds (r.removeFromTop (19).reduced (10, 1));
+
+        nameArea = r.removeFromBottom (24);
+        nameLabel.setBounds (nameArea.reduced (1, 2));
+        dbLabel.setBounds (r.removeFromBottom (17));
+
+        panArea = r.removeFromTop (36);
+        auto row = r.removeFromTop (20);
         if (track != nullptr)
         {
-            btnEnv.setBounds (r.removeFromTop (22));
-            pan.setBounds (r.removeFromTop (18));
-            auto row = r.removeFromTop (22);
-            const bool bus = track->isBus.load();
-            btnM.setBounds (bus ? row : row.removeFromLeft (row.getWidth() / 2 - 1));
-            if (! bus) btnS.setBounds (row.withTrimmedLeft (2));
+            pan.setBounds (panArea.withSizeKeepingCentre (34, 34).translated (-14, 0));
+            if (track->isBus.load()) btnM.setBounds (row.reduced (22, 1));
+            else
+            {
+                const int w = row.getWidth() / 4;
+                btnR.setBounds (row.removeFromLeft (w).reduced (1));
+                btnI.setBounds (row.removeFromLeft (w).reduced (1));
+                btnS.setBounds (row.removeFromLeft (w).reduced (1));
+                btnM.setBounds (row.reduced (1));
+            }
         }
-        else r.removeFromTop (62);
-
-        dbLabel.setBounds (r.removeFromBottom (18));
-        fader.setBounds (r.removeFromLeft (40));
-        meter = r.reduced (8, 4);
+        r.reduce (2, 3);
+        fader.setBounds (r.removeFromLeft (36));
+        scaleArea = r.removeFromLeft (22);
+        meter = r.reduced (3, 6);
+        if (meter.getWidth() > 22) meter = meter.withSizeKeepingCentre (22, meter.getHeight());
     }
 
     // sincroniza con los cambios hechos fuera del mezclador (filas de pista, automatización...)
@@ -2150,8 +2585,8 @@ public:
     {
         if (track != nullptr && ! eng.hasTrack (track)) return;
 
-        if (nameLabel.getText() != (track != nullptr ? track->name : String ("MASTER")))
-            nameLabel.setText (track != nullptr ? track->name : String ("MASTER"), dontSendNotification);
+        const String nm = track != nullptr ? track->name : String ("MASTER");
+        if (nameLabel.getText() != nm) nameLabel.setText (nm, dontSendNotification);
 
         const float gn = track != nullptr ? track->gain.load() : eng.masterGain.load();
         const double db = Decibels::gainToDecibels (gn, -60.0f);
@@ -2163,38 +2598,130 @@ public:
         {
             if (! pan.isMouseButtonDown()) pan.setValue (track->pan.load(), dontSendNotification);
             btnM.setToggleState (track->mute.load(), dontSendNotification);
-            if (! track->isBus.load()) btnS.setToggleState (track->solo.load(), dontSendNotification);
+            if (! track->isBus.load())
+            {
+                btnS.setToggleState (track->solo.load(), dontSendNotification);
+                btnR.setToggleState (track->armed.load(), dontSendNotification);
+                btnI.setToggleState (track->monitor.load(), dontSendNotification);
+            }
+            auto* out = track->outputBus.load();
+            const String o = out != nullptr ? out->name : String ("Master");
+            if (btnOut.getButtonText() != o) btnOut.setButtonText (o);
         }
-        repaint (meter.expanded (2));
+
+        String sig;
+        for (auto& p : plugins()) sig << p->getName() << (eng.isFxOff (track, p.get()) ? "0;" : "1;");
+        for (auto& sn : sendList()) sig << sn.first << sn.second << ";";
+        if (sig != routingSig) { routingSig = sig; repaint(); }
+        else repaint (meter.expanded (1));
     }
 
     void paint (Graphics& g) override
     {
         const bool master = track == nullptr;
         if (! master && ! eng.hasTrack (track)) return;
+        const auto& th = Theme::get();
+        const Colour col = master ? Colour (0xffc0443c) : displayColour (*track, index);
 
-        g.fillAll (master ? Theme::get().masterHeader() : (track->isBus.load() ? Theme::get().busHeader() : Theme::get().panel));
-        g.setColour (Colours::black);
-        g.drawRect (getLocalBounds());
+        g.fillAll (master ? th.panel.interpolatedWith (Colour (0xffc0443c), 0.10f) : th.panel);
+        g.setColour (col);
+        g.fillRect (0, 0, getWidth(), 5);
+        g.setColour (col.interpolatedWith (Colours::white, 0.55f));
+        g.fillRect (nameArea.reduced (1, 2));
 
-        const float l = master ? eng.masterRmsL.load() : track->peakL.load();
-        const float r = master ? eng.masterRmsR.load() : track->peakR.load();
-        const int bw = meter.getWidth() / 2 - 1;
-        auto bar = [&] (int x, float v)
+        auto title = [&] (Rectangle<int> a, const String& text)
         {
-            const float db = Decibels::gainToDecibels (v, -60.0f);
-            const float f = jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
-            const int h = (int) (f * (float) meter.getHeight());
-            g.setColour (Colours::black);
-            g.fillRect (x, meter.getY(), bw, meter.getHeight());
-            g.setColour (db > -3.0f ? Colours::red : (db > -12.0f ? Colours::yellow : Colours::limegreen));
-            g.fillRect (x, meter.getBottom() - h, bw, h);
+            g.setFont (Font (FontOptions (9.5f, Font::bold)));
+            g.setColour (th.text.withAlpha (0.55f));
+            g.drawText (text, a.withHeight (13), Justification::centred);
+            g.setColour (Colours::black.withAlpha (0.5f));
+            g.fillRect (0, a.getY(), getWidth(), 1);
         };
-        bar (meter.getX(), l);
-        bar (meter.getX() + bw + 2, r);
+
+        title (insertArea, "INSERTS");
+        auto& list = plugins();
+        for (int i = 0; i < slotCount (insertArea); ++i)
+        {
+            const bool used = i < (int) list.size();
+            const bool more = i == slotCount (insertArea) - 1 && (int) list.size() > slotCount (insertArea);
+            drawSlot (g, slot (insertArea, i), i, more ? String ("+") + String ((int) list.size() - i) : (used ? list[(size_t) i]->getName() : String()),
+                      used && ! more && eng.isFxOff (track, list[(size_t) i].get()));
+        }
+
+        title (sendArea, master ? String() : String (T ("ENVÍOS")));
+        if (! master)
+        {
+            const auto sends = sendList();
+            for (int i = 0; i < slotCount (sendArea); ++i)
+                drawSlot (g, slot (sendArea, i), i, i < (int) sends.size() ? sends[(size_t) i].first + "  " + sends[(size_t) i].second : String(), false);
+        }
+
+        title (ioArea, "SALIDA");
+        g.setFont (Font (FontOptions (11.0f)));
+        g.setColour (th.text.withAlpha (0.85f));
+        if (master) g.drawText (T ("Estéreo 1-2"), ioArea.withTrimmedTop (16), Justification::centred);
+        else
+        {
+            const float p = track->pan.load();
+            const int pc = (int) std::round (std::abs (p) * 100.0f);
+            g.drawText (pc == 0 ? String ("C") : String (p < 0 ? "<" : "") + String (pc) + (p > 0 ? ">" : ""),
+                        panArea.withTrimmedLeft (panArea.getWidth() / 2 + 4), Justification::centredLeft);
+        }
+
+        // escala del fader
+        g.setFont (Font (FontOptions (9.0f)));
+        const auto fr = fader.getBounds().reduced (0, 14);      // recorrido del tirador
+        for (double db : { 6.0, 0.0, -6.0, -12.0, -24.0, -48.0 })
+        {
+            const float prop = (float) fader.valueToProportionOfLength (db);
+            const int y = fr.getBottom() - (int) (prop * (float) fr.getHeight());
+            g.setColour (th.text.withAlpha (db == 0.0 ? 0.9f : 0.45f));
+            g.drawText (String ((int) std::abs (db)), scaleArea.getX(), y - 6, scaleArea.getWidth(), 12, Justification::centred);
+        }
+
+        const float l = master ? eng.masterPeakL.load() : track->peakL.load();
+        const float r = master ? eng.masterPeakR.load() : track->peakR.load();
+        drawStereoMeter (g, meter, l, r);
+
+        g.setColour (Colours::black);
+        g.fillRect (getWidth() - 1, 0, 1, getHeight());
+    }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (track != nullptr && ! eng.hasTrack (track)) return;
+        auto& list = plugins();
+        for (int i = 0; i < slotCount (insertArea); ++i)
+            if (slot (insertArea, i).contains (e.getPosition()))
+            {
+                const bool more = i == slotCount (insertArea) - 1 && (int) list.size() > slotCount (insertArea);
+                if (i < (int) list.size() && ! more) cb.openPlugin (*list[(size_t) i]);
+                else cb.fx (track);
+                return;
+            }
+        if (track != nullptr && sendArea.contains (e.getPosition())) cb.sends (*track, *this);
     }
 
 private:
+    std::vector<std::unique_ptr<AudioPluginInstance>>& plugins() { return track != nullptr ? track->plugins : eng.masterPlugins; }
+
+    std::vector<std::pair<String, String>> sendList()
+    {
+        std::vector<std::pair<String, String>> v;
+        if (track != nullptr)
+            for (auto& s : track->sends)
+            {
+                auto* dst = s->target.load();
+                const float lv = s->level.load();
+                if (dst != nullptr && lv > 0.0f && eng.hasTrack (dst))
+                    v.push_back ({ dst->name, String (roundToInt (Decibels::gainToDecibels (lv, -60.0f))) });
+            }
+        return v;
+    }
+
+    static int slotCount (Rectangle<int> a) { return jmax (0, (a.getHeight() - 15) / slotH); }
+    static Rectangle<int> slot (Rectangle<int> a, int i) { return { a.getX(), a.getY() + 13 + i * slotH, a.getWidth(), slotH - 2 }; }
+
     void showDb (double db)
     {
         dbLabel.setText (db <= -59.9 ? String ("-inf") : String (db, 1) + " dB", dontSendNotification);
@@ -2202,47 +2729,48 @@ private:
 
     Engine& eng;
     Track* track;
-    std::function<void (double)> onMasterDb;
+    int index;
+    MixerCallbacks cb;
     Label nameLabel, dbLabel;
     Slider fader, pan;
-    TextButton btnEnv, btnM, btnS;
-    Rectangle<int> meter;
+    TextButton btnOut, btnAuto, btnM, btnS, btnR, btnI;
+    Rectangle<int> insertArea, sendArea, ioArea, panArea, scaleArea, meter, nameArea;
+    String routingSig;
 };
 
 class MixerPanel : public Component, private Timer
 {
 public:
-    MixerPanel (Engine& e, std::function<void (Track&, Component&)> sendFn, std::function<void (double)> masterFn,
-                std::function<void()> addBusFn)
-        : eng (e), onSend (std::move (sendFn)), onMaster (std::move (masterFn))
+    MixerPanel (Engine& e, MixerCallbacks c, std::function<void()> addBusFn) : eng (e), cb (std::move (c))
     {
         btnAddBus.setButtonText (T ("+ Bus de envío"));
         btnAddBus.setTooltip (T ("Crea un bus de envío nuevo (puedes ponerle nombre: Reverb, Delay, Coro...)"));
         btnAddBus.onClick = [addBusFn] { if (addBusFn) addBusFn(); };
         addAndMakeVisible (btnAddBus);
 
-        hint.setText (T ("Los buses (morado) reciben envíos de pistas y de otros buses. Botón 'Envíos' de cada tira."), dontSendNotification);
-        hint.setColour (Label::textColourId, Colours::grey);
-        hint.setFont (Font (FontOptions (12.0f)));
-        addAndMakeVisible (hint);
-
         vp.setViewedComponent (&holder, false);
         vp.setScrollBarsShown (false, true);
+        vp.setScrollBarThickness (12);
         addAndMakeVisible (vp);
+        addAndMakeVisible (masterHolder);
 
-        setSize (820, 420);
+        const auto area = Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        const int maxH = area != nullptr ? area->userArea.getHeight() - 60 : 640;
+        setSize (900, jlimit (460, 650, maxH));
         rebuild();
-        startTimerHz (12);
+        startTimerHz (15);
     }
 
     ~MixerPanel() override { stopTimer(); }
 
+    void paint (Graphics& g) override { g.fillAll (Theme::get().bg); }
+
     void resized() override
     {
         auto r = getLocalBounds();
-        auto top = r.removeFromTop (30).reduced (6, 4);
-        btnAddBus.setBounds (top.removeFromLeft (130));
-        hint.setBounds (top.reduced (8, 0));
+        btnAddBus.setBounds (r.removeFromTop (28).reduced (6, 4).removeFromLeft (130));
+        masterHolder.setBounds (r.removeFromRight (MixerStrip::masterW));       // el Master es independiente: siempre visible
+        r.removeFromRight (6);
         vp.setBounds (r);
         layoutStrips();
     }
@@ -2256,46 +2784,46 @@ private:
 
         if (! same) { rebuild(); return; }
         for (auto& s : strips) s->refresh();
+        if (master != nullptr) master->refresh();
     }
 
     void rebuild()
     {
         strips.clear();
         known.clear();
+        int i = 0;
         for (auto& t : eng.tracks)
         {
             known.push_back (t.get());
-            auto s = std::make_unique<MixerStrip> (eng, t.get(), onSend, onMaster);
+            auto s = std::make_unique<MixerStrip> (eng, t.get(), i++, cb);
             holder.addAndMakeVisible (*s);
             strips.push_back (std::move (s));
         }
-        auto m = std::make_unique<MixerStrip> (eng, nullptr, onSend, onMaster);
-        holder.addAndMakeVisible (*m);
-        strips.push_back (std::move (m));
+        master = std::make_unique<MixerStrip> (eng, nullptr, 0, cb);
+        masterHolder.addAndMakeVisible (*master);
         layoutStrips();
     }
 
     void layoutStrips()
     {
-        const int h = jmax (220, vp.getHeight() - vp.getScrollBarThickness());
+        const int h = jmax (380, vp.getHeight() - vp.getScrollBarThickness());
         int x = 0;
-        for (size_t i = 0; i < strips.size(); ++i)
+        for (auto& s : strips)
         {
-            if (i + 1 == strips.size()) x += 12;       // el Master va separado, al final
-            strips[i]->setBounds (x, 0, MixerStrip::stripW, h);
-            x += MixerStrip::stripW + 2;
+            s->setBounds (x, 0, MixerStrip::stripW, h);
+            x += MixerStrip::stripW + 1;
         }
         holder.setSize (x, h);
+        if (master != nullptr) master->setBounds (0, 0, MixerStrip::masterW, h);
     }
 
     Engine& eng;
-    std::function<void (Track&, Component&)> onSend;
-    std::function<void (double)> onMaster;
+    MixerCallbacks cb;
     std::vector<Track*> known;
     TextButton btnAddBus;
-    Label hint;
     std::vector<std::unique_ptr<MixerStrip>> strips;     // antes que 'holder' y 'vp'
-    Component holder;
+    std::unique_ptr<MixerStrip> master;
+    Component holder, masterHolder;
     Viewport vp;
 };
 
@@ -3013,28 +3541,28 @@ public:
     std::function<void (bool isBus)> onAdd;
 
     AddTrackArea() { setMouseCursor (MouseCursor::PointingHandCursor); }
+    std::function<int()> getViewX;
 
     void paint (Graphics& g) override
     {
-        g.fillAll (Theme::get().bgN (3));
-        g.setColour (Colour (0xff24282d));
-        g.fillRect (0, 0, ui::headerW, getHeight());
+        const int hx = getViewX ? getViewX() : 0;
+        g.fillAll (Theme::get().bg);
+        g.setColour (Theme::get().panel.darker (hover ? 0.0f : 0.25f));
+        g.fillRect (hx, 0, ui::headerW, getHeight());
 
-        const float cx = 34.0f, cy = (float) getHeight() * 0.5f;
-        g.setColour (hover ? Colour (0xff3d7cb8) : Colour (0xff4a4f57));
-        g.fillEllipse (cx - 16.0f, cy - 16.0f, 32.0f, 32.0f);
+        const float cx = (float) hx + 20.0f, cy = (float) getHeight() * 0.5f;
+        g.setColour (hover ? Theme::get().accent : Theme::get().button);
+        g.fillRoundedRectangle (cx - 10.0f, cy - 10.0f, 20.0f, 20.0f, 3.0f);
         g.setColour (Colours::white);
-        g.fillRect (cx - 8.0f, cy - 1.5f, 16.0f, 3.0f);
-        g.fillRect (cx - 1.5f, cy - 8.0f, 3.0f, 16.0f);
+        g.fillRect (cx - 6.0f, cy - 1.0f, 12.0f, 2.0f);
+        g.fillRect (cx - 1.0f, cy - 6.0f, 2.0f, 12.0f);
 
-        g.setFont (Font (FontOptions (13.0f, Font::bold)));
-        g.drawText (T ("Añadir pista o bus"), 62, (int) cy - 18, ui::headerW - 70, 18, Justification::left);
-        g.setColour (Colours::grey);
-        g.setFont (11.0f);
-        g.drawText (T ("Clic para elegir: pista normal o bus"), 62, (int) cy + 2, ui::headerW - 70, 16, Justification::left);
+        g.setFont (Font (FontOptions (12.0f)));
+        g.setColour (Theme::get().text.withAlpha (0.8f));
+        g.drawText (T ("Añadir pista o bus"), hx + 38, 0, ui::headerW - 46, getHeight(), Justification::centredLeft);
 
-        g.setColour (Colour (0xff2b2f35));
-        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+        g.setColour (Colours::black);
+        g.fillRect (0, getHeight() - 1, getWidth(), 1);
     }
 
     void mouseEnter (const MouseEvent&) override { hover = true; repaint(); }
@@ -3066,12 +3594,13 @@ class MasterRow : public Component
 public:
     MasterRow (Engine& e, RowOwner& o) : eng (e), owner (o)
     {
+        setOpaque (true);
         btnFx.setButtonText ("FX");
         btnFx.onClick = [this] { owner.showMasterMenu(); };
         btnFx.setWantsKeyboardFocus (false);
         addAndMakeVisible (btnFx);
 
-        btnAuto.setButtonText ("Auto");
+        btnAuto.setButtonText ("AUTO");
         btnAuto.setTooltip (T ("Automatización del Master: volumen, mute y parámetros de sus efectos"));
         btnAuto.onClick = [this] { owner.showEnvelopePanel (nullptr); };
         btnAuto.setWantsKeyboardFocus (false);
@@ -3082,16 +3611,31 @@ public:
 
     void resized() override
     {
-        btnFx.setBounds (100, 8, 50, 24);
-        btnAuto.setBounds (154, 8, 56, 24);
+        const int x = owner.viewX();
+        btnFx.setBounds (x + 10, 28, 30, 17);
+        btnAuto.setBounds (x + 43, 28, 40, 17);
     }
 
-    static Rectangle<int> meterRect() { return { ui::headerW - 62, 8, 52, 28 }; }
+    void scrolled()
+    {
+        if (lastViewX == owner.viewX()) return;
+        lastViewX = owner.viewX();
+        resized();
+        repaint();
+    }
+
+    Rectangle<int> meterRect() const { return { owner.viewX() + 110, 50, 48, 28 }; }
+    Rectangle<int> meterBars() const { return { owner.viewX() + ui::ctlW - 16, 26, 13, ui::masterH - 31 }; }
 
     void updateCursor()
     {
-        const float md = eng.masterMeter.db.load();
+        const float md = eng.masterMeter.db.load(), l = eng.masterPeakL.load(), r = eng.masterPeakR.load();
         if (std::abs (md - lastMeterDb) > 0.05f) { lastMeterDb = md; repaint (meterRect().expanded (2)); }
+        if (std::abs (l - lastL) > 0.002f || std::abs (r - lastR) > 0.002f) { lastL = l; lastR = r; repaint (meterBars()); }
+
+        String sig;
+        for (auto& p : eng.masterPlugins) sig << p->getName() << (eng.isFxOff (nullptr, p.get()) ? "0;" : "1;");
+        if (sig != insertSig) { insertSig = sig; repaint(); }
 
         if (lanes.height() > 0)
         {
@@ -3099,42 +3643,79 @@ public:
             if (p != lastPos)
             {
                 lastPos = p;
-                repaint (0, ui::masterH, ui::headerW, lanes.height());
+                repaint (owner.viewX(), ui::masterH, ui::headerW, lanes.height());
             }
         }
     }
 
     void paint (Graphics& g) override
     {
-        g.fillAll (Theme::get().bgN (3));
-        g.setColour (Theme::get().masterHeader());
-        g.fillRect (0, 0, ui::headerW, getHeight());
-
-        g.setColour (Colours::white);
-        g.setFont (Font (FontOptions (15.0f, Font::bold)));
-        g.drawText ("MASTER", 10, 8, 86, 24, Justification::left);
-        g.setColour (Colours::grey);
-        g.setFont (11.0f);
-        g.drawText (T ("Mezcla final: plugins y automatización"), 10, 38, ui::headerW - 20, 16, Justification::left);
-        drawMeterReadout (g, meterRect(), eng.masterMeter);
-
-        g.setColour (Colours::black);
-        g.drawVerticalLine (ui::headerW - 1, 0.0f, (float) getHeight());
-
+        const auto& th = Theme::get();
+        const int hx = owner.viewX();
         const double pps = owner.pps();
+
+        g.fillAll (th.bg);
         lanes.paint (g, ui::masterH, getWidth(), pps, false);
         drawTimeGrid (g, owner, pps, g.getClipBounds(), getHeight());
         lanes.paint (g, ui::masterH, getWidth(), pps, true);
 
+        g.setColour (th.panel);
+        g.fillRect (hx, 0, ui::headerW, ui::masterH);
+        g.setColour (Colour (0xffc0443c));
+        g.fillRect (hx, 0, 6, ui::masterH);
+        g.setColour (Colour (0xffe9c3c0));
+        g.fillRect (hx + 9, 4, ui::ctlW - 12, 19);
+        g.setColour (Colour (0xff111214));
+        g.setFont (Font (FontOptions (12.5f, Font::bold)));
+        g.drawText ("MASTER", hx + 14, 4, 100, 19, Justification::centredLeft);
+        g.setColour (Colours::black.withAlpha (0.7f));
+        g.fillRect (hx + ui::ctlW - 1, 0, 1, ui::masterH);
+        g.fillRect (hx + ui::ctlW + ui::insW - 1, 0, 1, ui::masterH);
+        g.fillRect (hx + ui::headerW - 2, 0, 2, ui::masterH);
+
+        g.setColour (th.text.withAlpha (0.6f));
+        g.setFont (Font (FontOptions (10.0f)));
+        g.drawText (T ("Mezcla final"), hx + 10, 56, 96, 14, Justification::left);
+        drawMeterReadout (g, meterRect(), eng.masterMeter);
+        drawStereoMeter (g, meterBars(), eng.masterPeakL.load(), eng.masterPeakR.load());
+
+        const int ix = hx + ui::ctlW;
+        g.setFont (Font (FontOptions (9.5f, Font::bold)));
+        g.setColour (th.text.withAlpha (0.55f));
+        g.drawText ("INSERTS", ix, 1, ui::insW, 13, Justification::centred);
+        g.drawText ("SALIDA", ix + ui::insW, 1, ui::ioW, 13, Justification::centred);
+        for (int i = 0; i < 5; ++i)
+        {
+            const bool used = i < (int) eng.masterPlugins.size();
+            drawSlot (g, insertSlot (ix, ui::insW, i), i, used ? eng.masterPlugins[(size_t) i]->getName() : String(),
+                      used && eng.isFxOff (nullptr, eng.masterPlugins[(size_t) i].get()));
+        }
+        g.setColour (th.text.withAlpha (0.8f));
+        g.setFont (Font (FontOptions (11.0f)));
+        g.drawText (T ("Estéreo 1-2"), ix + ui::insW, 17, ui::ioW, 16, Justification::centred);
+
+        lanes.paintHeaders (g, ui::masterH, hx);
         g.setColour (Colours::black);
-        g.drawHorizontalLine (0, 0.0f, (float) getWidth());
+        g.fillRect (0, 0, getWidth(), 1);
     }
 
     void mouseDown (const MouseEvent& e) override
     {
+        const int lx = e.x - owner.viewX();
+        if (e.y >= ui::masterH) { lanes.mouseDown (e, ui::masterH); return; }
         if (meterRect().contains (e.getPosition())) { cycleMeterMode (eng.masterMeter); repaint (meterRect().expanded (2)); return; }
-        if (e.y >= ui::masterH) lanes.mouseDown (e, ui::masterH);
-        else if (e.x >= ui::headerW) owner.setCursorFromX (e.x);
+        if (lx >= ui::ctlW && lx < ui::ctlW + ui::insW)
+        {
+            for (int i = 0; i < 5; ++i)
+                if (insertSlot (owner.viewX() + ui::ctlW, ui::insW, i).contains (e.getPosition()))
+                {
+                    if (i < (int) eng.masterPlugins.size()) owner.openPluginEditor (*eng.masterPlugins[(size_t) i]);
+                    else owner.showMasterMenu();
+                    return;
+                }
+            return;
+        }
+        if (lx >= ui::headerW) owner.setCursorFromX (e.x);
     }
 
     void mouseDrag (const MouseEvent& e) override { lanes.mouseDrag (e, ui::masterH); }
@@ -3145,8 +3726,10 @@ private:
     RowOwner& owner;
     TextButton btnFx, btnAuto;
     EnvLanes lanes { eng, owner, *this, nullptr };
+    String insertSig;
+    int lastViewX = 0;
     int64 lastPos = -1;
-    float lastMeterDb = -100.0f;
+    float lastMeterDb = -100.0f, lastL = 0.0f, lastR = 0.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -3190,84 +3773,43 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (8, 6);
-        btnMetro.setBounds (r.removeFromLeft (100));
-        r.removeFromLeft (10);
+        auto r = getLocalBounds().reduced (6, 3);
+        btnMetro.setBounds (r.removeFromLeft (86));
+        r.removeFromLeft (8);
         lblVol.setBounds (r.removeFromLeft (76));
-        metroVol.setBounds (r.removeFromLeft (110));
-        r.removeFromLeft (24);
-        meterArea = r;
+        metroVol.setBounds (r.removeFromLeft (96));
+        r.removeFromRight (250);
+        r.removeFromLeft (12);
+        statusArea = r;
     }
 
-    // (el medidor RMS de la barra se quitó: cada pista y el Master tienen su propio medidor Peak / RMS / LUFS)
-    void updateMeters() {}
+    void setStatusLabel (Label& l) { addAndMakeVisible (l); l.setBounds (statusArea); status = &l; }
+    Rectangle<int> getStatusArea() const { return statusArea; }
+
+    void updateMeters()
+    {
+        String t = String (eng.sampleRate / 1000.0, 1) + " kHz   |   " + String (eng.maxBlock) + T (" muestras de búfer");
+        if (t != info) { info = t; repaint(); }
+    }
 
     void paint (Graphics& g) override
     {
-        g.fillAll (Theme::get().bgN (4));
+        g.fillAll (Theme::get().panel.darker (0.2f));
         g.setColour (Colours::black);
-        g.drawHorizontalLine (0, 0.0f, (float) getWidth());
-
+        g.fillRect (0, 0, getWidth(), 1);
+        g.setFont (Font (FontOptions (11.0f)));
+        g.setColour (Theme::get().text.withAlpha (0.6f));
+        g.drawText (info, getLocalBounds().reduced (10, 0), Justification::centredRight);
     }
 
 private:
-    static String dbText (float v, const String& suffix)
-    {
-        const float db = Decibels::gainToDecibels (v, -90.0f);
-        return (db <= -60.0f ? String ("-inf") : String (db, 1)) + suffix;
-    }
-
-    // Escala de -60 a 0 dBFS. Barra = RMS; marca blanca = pico.
-    void drawRow (Graphics& g, Rectangle<int> row, const String& label, float rms, float peak) const
-    {
-        g.setColour (Colours::lightgrey);
-        g.setFont (11.0f);
-        g.drawText (label, row.removeFromLeft (14), Justification::centred);
-
-        auto txt = row.removeFromRight (190);
-        auto bar = row.reduced (0, 1);
-
-        g.setColour (Colours::black);
-        g.fillRect (bar);
-
-        auto pos = [&] (float v)
-        {
-            const float db = Decibels::gainToDecibels (v, -60.0f);
-            return bar.getX() + (int) (jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f) * (float) bar.getWidth());
-        };
-
-        // zonas de color según el nivel
-        const int x = pos (rms);
-        const int xYellow = pos (Decibels::decibelsToGain (-18.0f));
-        const int xRed = pos (Decibels::decibelsToGain (-6.0f));
-        auto fill = [&] (int from, int to, Colour c)
-        {
-            if (to > from) { g.setColour (c); g.fillRect (from, bar.getY(), to - from, bar.getHeight()); }
-        };
-        fill (bar.getX(), jmin (x, xYellow), Colours::limegreen);
-        fill (xYellow, jmin (x, xRed), Colours::yellow);
-        fill (xRed, x, Colours::red);
-
-        // marcas de escala
-        g.setColour (Colours::white.withAlpha (0.18f));
-        for (int db : { -48, -36, -24, -12, -6 })
-            g.drawVerticalLine (pos (Decibels::decibelsToGain ((float) db)), (float) bar.getY(), (float) bar.getBottom());
-
-        g.setColour (Colours::white);
-        g.drawVerticalLine (jmin (bar.getRight() - 1, pos (peak)), (float) bar.getY(), (float) bar.getBottom());
-
-        g.setColour (Colours::lightgrey);
-        g.setFont (11.0f);
-        g.drawText (dbText (rms, " dB RMS") + "   " + dbText (peak, " pico"), txt.withTrimmedLeft (6),
-                    Justification::centredLeft, true);
-    }
-
     Engine& eng;
     TextButton btnMetro;
     Label lblVol;
     Slider metroVol;
-    Rectangle<int> meterArea;
-    float lastA = 0.0f, lastB = 0.0f, lastPA = 0.0f, lastPB = 0.0f;
+    Rectangle<int> statusArea;
+    Label* status = nullptr;
+    String info;
 };
 
 // ---------------------------------------------------------------------------
@@ -3568,7 +4110,107 @@ private:
     AudioDeviceSelectorComponent selector;
 };
 
-class MainComponent : public Component, public RowOwner, public FileDragAndDropTarget, private Timer
+// ---------------------------------------------------------------------------
+// Botones con icono (transporte, herramientas) y contador principal
+// ---------------------------------------------------------------------------
+class IconButton : public Button
+{
+public:
+    enum Icon { rtz, rewind, forward, toEnd, stop, play, record, loop, selector, grabber, scissors, zoomIn, zoomOut };
+
+    explicit IconButton (Icon i) : Button ({}), icon (i) { setWantsKeyboardFocus (false); }
+
+    void paintButton (Graphics& g, bool over, bool down) override
+    {
+        const bool on = getToggleState();
+        Colour bg = Theme::get().button;
+        if (on) bg = icon == record ? Colour (0xffc7332c) : (icon == play ? Colour (0xff2f8f4a) : (icon == loop ? Colour (0xffa8821f) : Theme::get().accent));
+        getLookAndFeel().drawButtonBackground (g, *this, bg, over, down);
+
+        const auto b = getLocalBounds().toFloat();
+        const float s = jmin (b.getWidth(), b.getHeight()) * 0.42f;
+        const float cx = b.getCentreX(), cy = b.getCentreY(), h = s * 0.5f;
+        Colour ink = Theme::get().text;
+        if (on) ink = Colours::white;
+        else if (icon == record) ink = Colour (0xffe5483f);
+        g.setColour (ink);
+
+        Path p;
+        auto tri = [&] (float x, float dir) { p.addTriangle (x, cy - h, x, cy + h, x + dir * s * 0.8f, cy); };
+        switch (icon)
+        {
+            case rtz:      g.fillRect (cx - h - 1.0f, cy - h, 2.0f, s); tri (cx + h, -1.0f); break;
+            case rewind:   tri (cx, -1.0f); tri (cx + s * 0.8f, -1.0f); break;
+            case forward:  tri (cx - s * 0.8f, 1.0f); tri (cx, 1.0f); break;
+            case toEnd:    tri (cx - h, 1.0f); g.fillRect (cx + h - 1.0f, cy - h, 2.0f, s); break;
+            case stop:     g.fillRect (cx - h, cy - h, s, s); break;
+            case play:     tri (cx - s * 0.35f, 1.0f); break;
+            case record:   g.fillEllipse (cx - h, cy - h, s, s); break;
+            case loop:
+                p.addCentredArc (cx, cy, h + 1.0f, h + 1.0f, 0.0f, 0.9f, 5.9f, true);
+                g.strokePath (p, PathStrokeType (1.8f));
+                p.clear();
+                p.addTriangle (cx - 1.0f, cy - h - 4.0f, cx - 1.0f, cy - h + 3.0f, cx + 4.0f, cy - h - 0.5f);
+                break;
+            case selector:
+                g.fillRect (cx - 0.75f, cy - h - 2.0f, 1.5f, s + 4.0f);
+                g.fillRect (cx - 4.0f, cy - h - 2.0f, 8.0f, 1.5f);
+                g.fillRect (cx - 4.0f, cy + h + 0.5f, 8.0f, 1.5f);
+                break;
+            case grabber:
+                for (int i = 0; i < 4; ++i)
+                    p.addRoundedRectangle (cx - 6.0f + (float) i * 3.3f, cy - 7.0f + (i == 0 || i == 3 ? 2.0f : 0.0f), 2.6f, 9.0f, 1.3f);
+                p.addRoundedRectangle (cx - 6.0f, cy - 1.0f, 12.5f, 8.0f, 3.0f);
+                break;
+            case scissors:
+                g.drawEllipse (cx - 7.0f, cy + 2.0f, 5.0f, 5.0f, 1.4f);
+                g.drawEllipse (cx + 2.0f, cy + 2.0f, 5.0f, 5.0f, 1.4f);
+                g.drawLine (cx - 3.0f, cy + 3.0f, cx + 5.0f, cy - 8.0f, 1.6f);
+                g.drawLine (cx + 3.0f, cy + 3.0f, cx - 5.0f, cy - 8.0f, 1.6f);
+                break;
+            case zoomIn:   g.fillRect (cx - 0.9f, cy - h, 1.8f, s); g.fillRect (cx - h, cy - 0.9f, s, 1.8f); break;
+            case zoomOut:  g.fillRect (cx - h, cy - 0.9f, s, 1.8f); break;
+        }
+        if (! p.isEmpty() && icon != loop) g.fillPath (p);
+        else if (icon == loop) g.fillPath (p);
+    }
+
+private:
+    Icon icon;
+};
+
+// Contador: compases|tiempos|ticks arriba y min:seg abajo (verde sobre negro). Solo repinta si cambia el texto.
+class CounterDisplay : public Component
+{
+public:
+    CounterDisplay() { setOpaque (true); }
+
+    void set (const String& a, const String& b)
+    {
+        if (a == mainText && b == subText) return;
+        mainText = a; subText = b;
+        repaint();
+    }
+
+    String getMainText() const { return mainText; }
+
+    void paint (Graphics& g) override
+    {
+        g.fillAll (Colour (0xff08090a));
+        g.setColour (Colours::white.withAlpha (0.12f));
+        g.drawRect (getLocalBounds());
+        g.setColour (Colour (0xff66e07a));
+        g.setFont (Font (FontOptions (Font::getDefaultMonospacedFontName(), 21.0f, Font::bold)));
+        g.drawText (mainText, getLocalBounds().withTrimmedBottom (getHeight() / 3), Justification::centred);
+        g.setFont (Font (FontOptions (Font::getDefaultMonospacedFontName(), 11.5f, Font::plain)));
+        g.drawText (subText, getLocalBounds().removeFromBottom (getHeight() / 3 + 2), Justification::centred);
+    }
+
+private:
+    String mainText, subText;
+};
+
+class MainComponent : public Component, public RowOwner, public FileDragAndDropTarget, public MenuBarModel, private Timer
 {
 public:
     MainComponent()
@@ -3582,57 +4224,56 @@ public:
             AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, T ("Audio"),
                 T ("No se pudo abrir el dispositivo de audio por defecto.\nAbre 'Audio' y elige otro driver o tarjeta.\n\n") + err);
 
-        mk (bHome, "|<", [this] { engine.setCursor (0); });
-        // Play mientras suena = detener y volver a la posición de inicio (como Stop)
-        mk (bPlay, "Play", [this] { if (engine.playing) doStop(); else engine.play(); });
-        mk (bStop, "Stop", [this] { doStop(); });
-        mk (bRec,  "Rec",  [this] { doRecord(); });
-        mk (bAdd,  T ("+ Pista"), [this] { addNewTrack (false); });
-        mk (bAddBus, T ("+ Bus de envío"), [this] { addNewTrack (true); });
-        mk (bMixer, "Mezclador", [this] { showMixer(); });
-        mk (bImport, "Importar", [this] { importAudio(); });
-        mk (bZoomOut, "-", [this] { setZoom (pxPerSec / 1.25); });
-        mk (bZoomIn, "+", [this] { setZoom (pxPerSec * 1.25); });
-        mk (bAudio, "Audio", [this] { showAudioSettings(); });
-        mk (bScan, "Escanear plugins", [this] { scanPlugins(); });
-        mk (bReport, "Ver plugins", [this] { showReport(); });
-        mk (bOpen, "Abrir", [this] { openProject(); });
-        mk (bSave, "Guardar", [this] { saveProjectQuick(); });
-        mk (bMasterFx, T ("FX Master"), [this] { showMasterFxMenu(); });
-        mk (bExport, "Exportar", [this] { showExportDialog (false); });
-        mk (bTheme, "Colores", [this] { showThemeDialog(); });
-
-        // Identidad visual del transporte: Play azul, Stop neutro y grabación roja.
-        bPlay.setColour (TextButton::buttonColourId, Colour (0xff245f87));
-        bPlay.setColour (TextButton::buttonOnColourId, Colour (0xff347eae));
-        bRec.setColour (TextButton::buttonColourId, Colour (0xff7e3030));
-        bRec.setColour (TextButton::buttonOnColourId, Colour (0xffc43d3d));
-        bStop.setColour (TextButton::buttonColourId, Colour (0xff343a40));
-
-        // Herramientas: Selección / Mano / Cortar
-        auto mkTool = [this] (TextButton& b, const String& text, int toolId)
+        auto icon = [this] (IconButton& b, const String& tip, std::function<void()> fn)
         {
-            b.setButtonText (text);
-            b.setClickingTogglesState (true);
-            b.setRadioGroupId (1001);
-            b.setColour (TextButton::buttonOnColourId, Colour (0xff3d7cb8));
-            b.setWantsKeyboardFocus (false);
-            b.onClick = [this, toolId] { setTool (toolId); };
+            b.setTooltip (tip);
+            b.onClick = std::move (fn);
             addAndMakeVisible (b);
         };
-        mkTool (bSelect, T ("Selección"), ui::toolSelect);
-        mkTool (bHand, "Mano", ui::toolHand);
-        mkTool (bCut, "Cortar", ui::toolCut);
+        icon (bHome, T ("Volver al inicio (Inicio)"), [this] { engine.setCursor (0); });
+        icon (bRew, T ("Retroceder un compás"), [this] { nudgeBars (-1); });
+        icon (bFwd, T ("Avanzar un compás"), [this] { nudgeBars (1); });
+        icon (bEnd, T ("Ir al final de la sesión"), [this] { engine.setCursor (sessionEnd()); });
+        icon (bStop, "Stop", [this] { doStop(); });
+        // Play mientras suena = detener y volver a la posición de inicio (como Stop)
+        icon (bPlay, T ("Play / Stop (Espacio)"), [this] { if (engine.playing) doStop(); else engine.play(); });
+        icon (bRec, T ("Grabar (Ctrl+R)"), [this] { doRecord(); });
+        icon (bLoop, T ("Reproducción en bucle"), [this] { toggleLoop(); });
+        icon (bZoomOut, T ("Alejar (Ctrl + rueda)"), [this] { setZoom (pxPerSec / 1.25); });
+        icon (bZoomIn, T ("Acercar (Ctrl + rueda)"), [this] { setZoom (pxPerSec * 1.25); });
+
+        mk (bMixer, "MIX", [this] { showMixer(); });
+        bMixer.setTooltip (T ("Mezclador (Ctrl+=)"));
+        // SLIP = mover libre; GRID = imán a la rejilla elegida
+        mk (bSlip, "SLIP", [this] { setSnap (false); });
+        mk (bSnap, "GRID", [this] { setSnap (true); });
+        bSlip.setTooltip (T ("Slip: mover y cortar libremente, sin imán"));
+        bSnap.setTooltip (T ("Grid: el cursor y los audios se pegan a la rejilla"));
+
+        // Herramientas: Selección / Mano / Cortar
+        auto mkTool = [this, &icon] (IconButton& b, const String& tip, int toolId)
+        {
+            b.setRadioGroupId (1001);
+            b.setClickingTogglesState (true);
+            icon (b, tip, [this, toolId] { setTool (toolId); });
+        };
+        mkTool (bSelect, T ("Selector (V)"), ui::toolSelect);
+        mkTool (bHand, T ("Mano: mover audio (H)"), ui::toolHand);
+        mkTool (bCut, T ("Cortar (C)"), ui::toolCut);
         bSelect.setToggleState (true, dontSendNotification);
 
+        menuBar.setModel (this);
+        addAndMakeVisible (menuBar);
+        addAndMakeVisible (counter);
+
         // Tempo y rejilla
-        bpmLabel.setText ("BPM", dontSendNotification);
-        bpmLabel.setColour (Label::textColourId, Colours::white);
+        bpmLabel.setText ("Tempo", dontSendNotification);
+        bpmLabel.setFont (Font (FontOptions (11.0f)));
         addAndMakeVisible (bpmLabel);
 
         bpmSlider.setSliderStyle (Slider::IncDecButtons);
         bpmSlider.setIncDecButtonsMode (Slider::incDecButtonsDraggable_AutoDirection);
-        bpmSlider.setTextBoxStyle (Slider::TextBoxLeft, false, 60, 24);
+        bpmSlider.setTextBoxStyle (Slider::TextBoxLeft, false, 52, 20);
         bpmSlider.setRange (20.0, 400.0, 0.1);
         bpmSlider.setValue (engine.bpm.load(), dontSendNotification);
         bpmSlider.setScrollWheelEnabled (false);
@@ -3645,7 +4286,7 @@ public:
         addAndMakeVisible (bpmSlider);
 
         gridLabel.setText (T ("Rejilla"), dontSendNotification);
-        gridLabel.setColour (Label::textColourId, Colours::white);
+        gridLabel.setFont (Font (FontOptions (11.0f)));
         addAndMakeVisible (gridLabel);
 
         for (int i = 0; i < ui::numGridItems; ++i)
@@ -3653,25 +4294,12 @@ public:
         gridBox.setSelectedId (engine.gridId, dontSendNotification);
         gridBox.setWantsKeyboardFocus (false);
         gridBox.setScrollWheelEnabled (false);
-        gridBox.onChange = [this] { engine.gridId = gridBox.getSelectedId(); repaintRows(); };
+        gridBox.onChange = [this] { engine.gridId = gridBox.getSelectedId(); syncSnapButtons(); repaintRows(); };
         addAndMakeVisible (gridBox);
 
-        // Bucle
-        bLoop.setButtonText ("Bucle");
-        bLoop.setClickingTogglesState (true);
-        bLoop.setColour (TextButton::buttonOnColourId, Colour (0xffb8891a));
-        bLoop.setWantsKeyboardFocus (false);
-        bLoop.onClick = [this] { toggleLoop(); };
-        addAndMakeVisible (bLoop);
-
-        statusLabel.setColour (Label::textColourId, Colours::lightgreen);
+        statusLabel.setColour (Label::textColourId, Colour (0xff8fd89a));
+        statusLabel.setFont (Font (FontOptions (11.5f)));
         statusLabel.setJustificationType (Justification::centredLeft);
-        addAndMakeVisible (statusLabel);
-
-        timeLabel.setFont (Font (FontOptions (22.0f, Font::bold)));
-        timeLabel.setColour (Label::textColourId, Colours::orange);
-        timeLabel.setText ("00:00.000", dontSendNotification);
-        addAndMakeVisible (timeLabel);
 
         master.setSliderStyle (Slider::LinearHorizontal);
         master.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
@@ -3684,19 +4312,32 @@ public:
         master.setWantsKeyboardFocus (false);
         addAndMakeVisible (master);
 
-        content.getPps = [this] { return pxPerSec; };
-        content.getBeatSec = [this] { return beatSeconds(); };
-        content.onRulerClick = [this] (int x) { setCursorFromX (x); };
-        content.onRulerDrag = [this] (int a, int b) { setLoopFromRuler (a, b); };
-        content.onZoomWheel = [this] (float dy, int x)
-        {
-            zoomAt (std::pow (1.2, (double) jlimit (-1.0f, 1.0f, dy * 4.0f)), x);
-        };
+        auto zoomWheel = [this] (float dy, int x) { zoomAt (std::pow (1.2, (double) jlimit (-1.0f, 1.0f, dy * 4.0f)), x); };
+        ruler.getPps = [this] { return pxPerSec; };
+        ruler.getBeatSec = [this] { return beatSeconds(); };
+        ruler.getViewX = [this] { return viewX(); };
+        ruler.onClick = [this] (int x) { setCursorFromX (x); ruler.repaint(); };
+        ruler.onDrag = [this] (int a, int b) { setLoopFromRuler (a, b); };
+        ruler.onZoomWheel = zoomWheel;
+        content.onZoomWheel = zoomWheel;
+        selOverlay.getViewX = loopOverlay.getViewX = [this] { return viewX(); };
+        addArea.getViewX = [this] { return viewX(); };
         viewport.setViewedComponent (&content, false);
         viewport.setScrollBarsShown (true, true);
+        viewport.setScrollBarThickness (12);
         viewport.setWantsKeyboardFocus (false);   // así Supr, Inicio, Ctrl+S llegan a esta ventana
+        viewport.onMoved = [this]
+        {
+            for (auto& r : rows) r->scrolled();
+            masterRow.scrolled();
+            addArea.repaint();
+            selOverlay.repaint(); loopOverlay.repaint();
+            ruler.repaint();
+        };
+        addAndMakeVisible (ruler);
         addAndMakeVisible (viewport);
         addAndMakeVisible (bottomBar);
+        bottomBar.addAndMakeVisible (statusLabel);
         addChildComponent (dropOverlay);       // encima del timeline; solo se ve mientras se arrastran archivos
         addArea.onAdd = [this] (bool isBus) { addNewTrack (isBus); };
         content.addAndMakeVisible (addArea);
@@ -3705,6 +4346,7 @@ public:
         content.addAndMakeVisible (loopOverlay);
         content.addAndMakeVisible (marquee);
         content.addAndMakeVisible (playhead);
+        syncSnapButtons();
 
         setWantsKeyboardFocus (true);
         layoutContent();
@@ -3714,6 +4356,7 @@ public:
     ~MainComponent() override
     {
         stopTimer();
+        menuBar.setModel (nullptr);
         envWindow.reset();
         fxWindow.reset();
         mixerWindow.reset();
@@ -3723,6 +4366,138 @@ public:
 
     // ------------------------- RowOwner ------------------------------------
     double pps() const override { return pxPerSec; }
+    int viewX() const override { return viewport.getViewPositionX(); }
+    int trackIndex (const Track& t) const override
+    {
+        for (size_t i = 0; i < engine.tracks.size(); ++i)
+            if (engine.tracks[i].get() == &t) return (int) i;
+        return 0;
+    }
+    void openPluginEditor (AudioPluginInstance& p) override { openEditor (p); }
+
+    // Menú de salida: Master o un bus (lo que formaría un lazo aparece desactivado)
+    void showOutputMenu (Track& t, Component& source) override
+    {
+        auto buses = engine.busList();
+        buses.erase (std::remove (buses.begin(), buses.end(), &t), buses.end());
+        PopupMenu m;
+        m.addSectionHeader (T ("Salida"));
+        m.addItem (1, "Master", true, t.outputBus.load() == nullptr);
+        for (size_t i = 0; i < buses.size(); ++i)
+            m.addItem ((int) i + 2, buses[i]->name, ! (t.isBus.load() && engine.reaches (buses[i], &t)), t.outputBus.load() == buses[i]);
+
+        SafePointer<MainComponent> sp (this);
+        Track* tp = &t;
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (&source), [sp, tp, buses] (int r)
+        {
+            auto* self = sp.getComponent();
+            if (self == nullptr || r == 0 || ! self->engine.hasTrack (tp)) return;
+            Track* dst = r >= 2 ? buses[(size_t) r - 2] : nullptr;
+            if (dst != nullptr && ! self->engine.hasTrack (dst)) return;
+            if (! self->engine.setOutput (tp, dst))
+                self->setStatus (T ("Esa salida formaría un lazo de realimentación"));
+            for (auto& row : self->rows) row->updateRouting();
+        });
+    }
+
+    // ------------------------- Barra de menús -----------------------------
+    StringArray getMenuBarNames() override { return { "Archivo", "Editar", "Pista", "Vista", "Opciones", "Plugins", "Audio" }; }
+
+    PopupMenu getMenuForIndex (int index, const String&) override
+    {
+        PopupMenu m;
+        auto add = [&m] (int id, const String& text, const String& keys = {}, bool enabled = true, bool ticked = false)
+        {
+            PopupMenu::Item it (text);
+            it.itemID = id;
+            it.shortcutKeyDescription = keys;
+            it.isEnabled = enabled;
+            it.isTicked = ticked;
+            m.addItem (it);
+        };
+        switch (index)
+        {
+            case 0:
+                add (101, T ("Sesión nueva"), "Ctrl+N");
+                add (102, T ("Abrir..."));
+                add (103, T ("Guardar"), "Ctrl+S");
+                add (104, T ("Guardar como..."), T ("Ctrl+Mayús+S"));
+                m.addSeparator();
+                add (105, T ("Importar audio..."));
+                add (106, T ("Exportar (bounce)..."));
+                break;
+            case 1:
+                add (201, T ("Deshacer"), "Ctrl+Z");
+                add (202, T ("Rehacer"), "Ctrl+Y");
+                m.addSeparator();
+                add (203, T ("Duplicar audio"), "Ctrl+B", selClip != nullptr);
+                add (204, T ("Eliminar audio"), "Supr", selClip != nullptr);
+                add (205, T ("Quitar selección de tiempo"), "Esc", engine.selEnd.load() > engine.selStart.load());
+                break;
+            case 2:
+                add (301, T ("Nueva pista de audio"));
+                add (302, T ("Nuevo bus de envío"));
+                break;
+            case 3:
+                add (401, T ("Mezclador"), "Ctrl+=");
+                add (402, T ("Acercar"), "Ctrl+rueda");
+                add (403, T ("Alejar"), "Ctrl+rueda");
+                add (404, T ("Colores de la interfaz..."));
+                break;
+            case 4:
+                add (501, T ("Bucle"), {}, true, engine.loopOn.load());
+                add (502, T ("Metrónomo"), "M", true, engine.metronome.load());
+                m.addSeparator();
+                add (503, T ("Slip (sin imán)"), {}, true, engine.gridId == 1);
+                add (504, T ("Grid (imán a la rejilla)"), {}, true, engine.gridId != 1);
+                break;
+            case 5:
+                add (601, T ("Escanear plugins"));
+                add (602, T ("Ver plugins"));
+                m.addSeparator();
+                add (603, T ("Inserts del Master..."));
+                add (604, T ("Automatización del Master..."));
+                break;
+            default:
+                add (701, T ("Driver, tarjeta y búfer..."));
+                break;
+        }
+        return m;
+    }
+
+    void menuItemSelected (int id, int) override
+    {
+        switch (id)
+        {
+            case 101: newSession(); break;
+            case 102: openProject(); break;
+            case 103: saveProjectQuick(); break;
+            case 104: saveProject(); break;
+            case 105: importAudio(); break;
+            case 106: showExportDialog (false); break;
+            case 201: doUndo(); break;
+            case 202: doRedo(); break;
+            case 203: duplicateSelectedClip(); break;
+            case 204: deleteSelectedClip(); break;
+            case 205: engine.selEnd = engine.selStart.load(); selOverlay.repaint(); ruler.repaint(); break;
+            case 301: addNewTrack (false); break;
+            case 302: addNewTrack (true); break;
+            case 401: showMixer(); break;
+            case 402: setZoom (pxPerSec * 1.25); break;
+            case 403: setZoom (pxPerSec / 1.25); break;
+            case 404: showThemeDialog(); break;
+            case 501: toggleLoop(); break;
+            case 502: bottomBar.toggleMetronome(); break;
+            case 503: setSnap (false); break;
+            case 504: setSnap (true); break;
+            case 601: scanPlugins(); break;
+            case 602: showReport(); break;
+            case 603: showMasterFxMenu(); break;
+            case 604: showEnvelopePanel (nullptr); break;
+            case 701: showAudioSettings(); break;
+            default: break;
+        }
+    }
     void setCursorFromX (int x) override
     {
         const auto s = (int64) (jmax (0.0, (x - ui::headerW) / pxPerSec) * engine.sampleRate);
@@ -3951,17 +4726,23 @@ public:
         if (mixerWindow != nullptr) { mixerWindow->toFront (true); return; }
 
         SafePointer<MainComponent> sp (this);
-        auto sendFn = [sp] (Track& t, Component& src) { if (auto* self = sp.getComponent()) self->showSendPanel (t, src); };
-        auto masterFn = [sp] (double db) { if (auto* self = sp.getComponent()) self->master.setValue (db, dontSendNotification); };
+        MixerCallbacks cb;
+        cb.sends = [sp] (Track& t, Component& src) { if (auto* self = sp.getComponent()) self->showSendPanel (t, src); };
+        cb.output = [sp] (Track& t, Component& src) { if (auto* self = sp.getComponent()) self->showOutputMenu (t, src); };
+        cb.fx = [sp] (Track* t) { if (auto* self = sp.getComponent()) self->openFxChain (t); };
+        cb.automation = [sp] (Track* t) { if (auto* self = sp.getComponent()) self->showEnvelopePanel (t); };
+        cb.openPlugin = [sp] (AudioPluginInstance& p) { if (auto* self = sp.getComponent()) self->openEditor (p); };
+        cb.masterDb = [sp] (double db) { if (auto* self = sp.getComponent()) self->master.setValue (db, dontSendNotification); };
         auto addFn = [sp] { if (auto* self = sp.getComponent()) self->addNewTrack (true); };
 
-        mixerWindow = std::make_unique<EnvelopeWindow> (T ("Mezclador"), new MixerPanel (engine, sendFn, masterFn, addFn), [sp]
+        mixerWindow = std::make_unique<EnvelopeWindow> (T ("Mezclador"), new MixerPanel (engine, cb, addFn), [sp]
         {
             MessageManager::callAsync ([sp]
             {
                 if (auto* self = sp.getComponent()) self->mixerWindow.reset();
             });
         });
+        mixerWindow->setAlwaysOnTop (false);
     }
 
     void removeTrack (Track& t) override
@@ -3996,7 +4777,7 @@ public:
 
     void showFxMenu (Track& t) override { openFxChain (&t); }
 
-    void timeSelectionChanged() override { selOverlay.repaint(); }
+    void timeSelectionChanged() override { selOverlay.repaint(); ruler.repaint(); }
 
     // ------------------- Ventana de FX, selector de plugins, exportar -------------------
     File jsfxFolderFile() const
@@ -4387,52 +5168,66 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
-        auto bar1 = r.removeFromTop (ui::toolbarH).reduced (6, 5);   // fila 1: transporte y proyecto
-        auto bar2 = r.removeFromTop (ui::toolbarH).reduced (6, 5);   // fila 2: herramientas, tempo, rejilla
-        masterMeterBounds = {};
+        menuBar.setBounds (r.removeFromTop (ui::menuH));
+        auto bar = r.removeFromTop (ui::toolbarH).reduced (6, 7);       // 40 px útiles
+        const int W = getWidth();
+        const bool wide = W >= 1240;
+        dividers.clear();
+        auto gap = [&] { bar.removeFromLeft (5); dividers.push_back (bar.getX()); bar.removeFromLeft (6); };
+        auto put = [&] (Component& c, int w, int h = 30) { c.setBounds (bar.removeFromLeft (w).withSizeKeepingCentre (w, h)); bar.removeFromLeft (2); };
 
-        for (auto* b : { &bHome, &bPlay, &bStop, &bRec })
+        // modos y zoom
         {
-            b->setBounds (bar1.removeFromLeft (56));
-            bar1.removeFromLeft (3);
+            auto m = bar.removeFromLeft (44);
+            bSlip.setBounds (m.removeFromTop (19));
+            m.removeFromTop (2);
+            bSnap.setBounds (m);
         }
-        bar1.removeFromLeft (8);
-        timeLabel.setBounds (bar1.removeFromLeft (130));
-        bar1.removeFromLeft (8);
-
-        for (auto* b : { &bOpen, &bSave, &bExport, &bTheme, &bAudio, &bScan, &bReport })
+        bar.removeFromLeft (4);
+        put (bZoomOut, 24); put (bZoomIn, 24);
+        gap();
+        // herramientas
+        put (bSelect, 32); put (bHand, 32); put (bCut, 32);
+        gap();
+        // transporte
+        bRew.setVisible (wide); bFwd.setVisible (wide); bEnd.setVisible (wide);
+        put (bHome, 30);
+        if (wide) { put (bRew, 30); put (bFwd, 30); put (bEnd, 30); }
+        put (bStop, 32); put (bPlay, 36); put (bRec, 32); put (bLoop, 30);
+        gap();
+        put (counter, 148, 40);
+        gap();
+        // tempo, compás y rejilla
         {
-            b->setBounds (bar1.removeFromLeft (b == &bScan ? 112 : 70));
-            bar1.removeFromLeft (3);
+            auto t = bar.removeFromLeft (104);
+            auto top = t.removeFromTop (19);
+            bpmLabel.setBounds (top.removeFromLeft (46));
+            meterArea4 = top;
+            t.removeFromTop (1);
+            bpmSlider.setBounds (t);
         }
-
-        masterMeterBounds = bar1.removeFromRight (40).reduced (0, 6);
-        master.setBounds (bar1.removeFromRight (130));
-        bMasterFx.setBounds (bar1.removeFromRight (84));
-        statusLabel.setBounds (bar1.reduced (8, 0));
-
-        for (auto* b : { &bSelect, &bHand, &bCut })
+        bar.removeFromLeft (6);
         {
-            b->setBounds (bar2.removeFromLeft (74));
-            bar2.removeFromLeft (3);
+            auto gb = bar.removeFromLeft (102);
+            gridLabel.setBounds (gb.removeFromTop (19));
+            gb.removeFromTop (1);
+            gridBox.setBounds (gb);
         }
-        bar2.removeFromLeft (10);
-        bpmLabel.setBounds (bar2.removeFromLeft (36));
-        bpmSlider.setBounds (bar2.removeFromLeft (130));
-        bar2.removeFromLeft (10);
-        gridLabel.setBounds (bar2.removeFromLeft (52));
-        gridBox.setBounds (bar2.removeFromLeft (130));
-        bar2.removeFromLeft (6);
-        bLoop.setBounds (bar2.removeFromLeft (60));
-        bar2.removeFromLeft (10);
 
-        for (auto* b : { &bAdd, &bAddBus, &bMixer, &bImport, &bZoomOut, &bZoomIn })
-        {
-            b->setBounds (bar2.removeFromLeft ((b == &bZoomOut || b == &bZoomIn) ? 34 : (b == &bAddBus ? 112 : 76)));
-            bar2.removeFromLeft (3);
-        }
+        // derecha: mezclador, fader y medidor del Master
+        masterMeterBounds = bar.removeFromRight (20);
+        bar.removeFromRight (4);
+        const int mw = jmin (wide ? 100 : 64, jmax (0, bar.getWidth() - 46));
+        master.setVisible (mw >= 40);
+        auto mv = bar.removeFromRight (mw);
+        master.setBounds (mv.removeFromBottom (22));
+        masterLabelArea = mv;
+        bar.removeFromRight (4);
+        bMixer.setBounds (bar.removeFromRight (38).withSizeKeepingCentre (38, 30));
 
         bottomBar.setBounds (r.removeFromBottom (ui::bottomH));
+        statusLabel.setBounds (bottomBar.getStatusArea());
+        ruler.setBounds (r.removeFromTop (ui::rulerH));
         viewport.setBounds (r);
         dropOverlay.setBounds (r);
         layoutContent();
@@ -4440,25 +5235,31 @@ public:
 
     void paint (Graphics& g) override
     {
-        g.fillAll (Theme::get().bg);
+        const auto& th = Theme::get();
+        g.fillAll (th.bg);
+        auto top = Rectangle<int> (0, ui::menuH, getWidth(), ui::toolbarH);
+        g.setColour (th.panel);
+        g.fillRect (top);
+        g.setColour (Colours::black);
+        g.fillRect (0, ui::menuH, getWidth(), 1);
+        g.fillRect (0, top.getBottom() - 1, getWidth(), 1);
+        for (int x : dividers)
+        {
+            g.setColour (Colours::black.withAlpha (0.55f));
+            g.fillRect (x, top.getY() + 7, 1, ui::toolbarH - 14);
+        }
+
+        g.setFont (Font (FontOptions (11.0f, Font::bold)));
+        g.setColour (th.text.withAlpha (0.75f));
+        g.drawText ("4/4", meterArea4, Justification::centredRight);
+        if (master.isVisible())
+        {
+            g.setFont (Font (FontOptions (10.0f)));
+            g.drawText ("MASTER", masterLabelArea, Justification::centred);
+        }
 
         if (! masterMeterBounds.isEmpty())
-        {
-            auto drawBar = [&] (Rectangle<int> b, float v)
-            {
-                const float db = Decibels::gainToDecibels (v, -60.0f);
-                const float f = jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
-                g.setColour (Colours::black);
-                g.fillRect (b);
-                g.setColour (db > -3.0f ? Colours::red : (db > -12.0f ? Colours::yellow : Colours::limegreen));
-                g.fillRect (b.withTrimmedRight ((int) ((1.0f - f) * (float) b.getWidth())));
-            };
-            auto area = masterMeterBounds;
-            auto top = area.removeFromTop (area.getHeight() / 2 - 1);
-            drawBar (top, engine.masterPeakL.load());
-            area.removeFromTop (2);
-            drawBar (area, engine.masterPeakR.load());
-        }
+            drawStereoMeter (g, masterMeterBounds, engine.masterPeakL.load(), engine.masterPeakR.load());
     }
 
     bool keyPressed (const KeyPress& k) override
@@ -4468,6 +5269,13 @@ public:
             return false;
 
         const auto mods = k.getModifiers();
+
+        // Ctrl+= = mezclador
+        if ((mods.isCtrlDown() || mods.isCommandDown()) && (k.getKeyCode() == '=' || k.getKeyCode() == '+'))
+        {
+            showMixer();
+            return true;
+        }
 
         // Ctrl+N = sesión nueva
         if ((mods.isCtrlDown() || mods.isCommandDown()) && (k.getKeyCode() == 'N' || k.getKeyCode() == 'n'))
@@ -4554,12 +5362,39 @@ private:
         b.setButtonText (text);
         b.onClick = std::move (fn);
         b.setWantsKeyboardFocus (false);
-        // Botones planos y consistentes: estética de consola DAW profesional.
-        b.setColour (TextButton::buttonColourId, Theme::get().button);
-        b.setColour (TextButton::buttonOnColourId, Theme::get().accent);
-        b.setColour (TextButton::textColourOffId, Theme::get().text);
-        b.setColour (TextButton::textColourOnId, Colours::white);
         addAndMakeVisible (b);
+    }
+
+    int64 sessionEnd() const
+    {
+        int64 e = 0;
+        for (auto& t : engine.tracks)
+            for (auto& c : t->clips)
+                e = jmax (e, c->startSample.load() + (int64) c->audio.getNumSamples());
+        return e;
+    }
+
+    void nudgeBars (int dir)
+    {
+        const double bar = beatSeconds() * 4.0 * engine.sampleRate;
+        const double pos = (double) engine.position.load() / bar;
+        const double target = dir > 0 ? std::floor (pos + 1.0e-4) + 1.0 : std::ceil (pos - 1.0e-4) - 1.0;
+        engine.setCursor (jmax<int64> (0, (int64) std::llround (target * bar)));
+    }
+
+    void setSnap (bool on)
+    {
+        if (! on) { if (engine.gridId != 1) lastGridId = engine.gridId; engine.gridId = 1; }
+        else if (engine.gridId == 1) engine.gridId = lastGridId;
+        gridBox.setSelectedId (engine.gridId, dontSendNotification);
+        syncSnapButtons();
+        repaintRows();
+    }
+
+    void syncSnapButtons()
+    {
+        bSlip.setToggleState (engine.gridId == 1, dontSendNotification);
+        bSnap.setToggleState (engine.gridId != 1, dontSendNotification);
     }
 
     void showThemeDialog()
@@ -4592,7 +5427,7 @@ private:
         juce::ignoreUnused (t);
         trackDropIdx = dropIndexAt (screenY);
 
-        int y = ui::rulerH;
+        int y = 0;
         if (trackDropIdx < (int) rows.size()) y = rows[(size_t) trackDropIdx]->getY();
         else if (! rows.empty()) y = rows.back()->getBottom();
 
@@ -4663,15 +5498,15 @@ private:
                                   (viewport.getWidth() - ui::headerW) / pxPerSec);
         const int w = ui::headerW + (int) (secs * pxPerSec);
 
-        // alto total: regla + pistas (cada una con sus carriles visibles) + zona "+" + fila Master
-        int h = ui::rulerH;
+        // alto total: pistas (cada una con sus carriles visibles) + zona "+" + fila Master
+        int h = 0;
         for (auto& r : rows) h += r->desiredHeight();
         h += ui::addH + masterRow.desiredHeight();
 
         const int cw = jmax (w, viewport.getMaximumVisibleWidth());
         content.setSize (cw, jmax (h, viewport.getMaximumVisibleHeight()));
 
-        int y = ui::rulerH;
+        int y = 0;
         for (auto& r : rows)
         {
             const int rh = r->desiredHeight();
@@ -4687,13 +5522,16 @@ private:
         marquee.setBounds (content.getLocalBounds());
         loopOverlay.toFront (false);
         playhead.toFront (false);
+        for (auto& r : rows) { r->resized(); }
         content.repaint();
+        ruler.repaint();
     }
 
     void repaintRows()
     {
         for (auto& r : rows) r->repaint();
         masterRow.repaint();
+        ruler.repaint();
     }
 
     void setZoom (double v)
@@ -4736,6 +5574,7 @@ private:
     {
         bLoop.setToggleState (engine.loopOn.load(), dontSendNotification);
         loopOverlay.repaint();
+        ruler.repaint();
     }
 
     // Si el clip seleccionado ya no existe (borrado, dividido...), se quita la selección.
@@ -4864,6 +5703,7 @@ private:
     {
         bpmSlider.setValue (engine.bpm.load(), dontSendNotification);
         gridBox.setSelectedId (jlimit (1, ui::numGridItems, engine.gridId), dontSendNotification);
+        syncSnapButtons();
         syncLoopButton();
         content.repaint();
         repaintRows();
@@ -4963,11 +5803,22 @@ private:
         if (++backupTicks >= 30 * 120) { backupTicks = 0; autoBackup(); }
 
         const double t = (double) engine.position.load() / engine.sampleRate;
-        timeLabel.setText (String::formatted ("%02d:%02d.%03d", (int) t / 60, (int) t % 60, (int) ((t - std::floor (t)) * 1000.0)),
-                           dontSendNotification);
+        {
+            const double beats = t / beatSeconds() + 1.0e-6;
+            const int whole = (int) beats;
+            const String bbt = String (whole / 4 + 1) + "| " + String (whole % 4 + 1) + "| "
+                             + String ((int) ((beats - whole) * 960.0)).paddedLeft ('0', 3);
+            counter.set (bbt, String::formatted ("%02d:%02d.%03d", (int) t / 60, (int) t % 60, (int) ((t - std::floor (t)) * 1000.0)));
+        }
 
         const int x = ui::headerW + (int) (t * pxPerSec);
+        if (x != lastPlayheadX || playhead.getHeight() != content.getHeight())
+        {
+            lastPlayheadX = x;
+            ruler.repaint();
+        }
         playhead.setBounds (x - 1, 0, 3, content.getHeight());
+        playhead.setVisible (x >= viewX() + ui::headerW);       // no pasa por encima de las cabeceras
 
         // al detenerse (Stop, Play otra vez o fin de la canción) el cursor vuelve a la posición de inicio:
         // si quedó fuera de la vista, se desplaza la vista hasta él
@@ -4975,16 +5826,16 @@ private:
         if (wasPlaying && ! nowPlaying)
         {
             auto v = viewport.getViewArea();
-            if (x > v.getRight() - 40 || x < v.getX())
-                viewport.setViewPosition (jmax (0, x - 80), v.getY());
+            if (x > v.getRight() - 40 || x < v.getX() + ui::headerW)
+                viewport.setViewPosition (jmax (0, x - ui::headerW - 40), v.getY());
         }
         wasPlaying = nowPlaying;
 
         if (engine.playing)
         {
             auto v = viewport.getViewArea();
-            if (x > v.getRight() - 40 || x < v.getX())
-                viewport.setViewPosition (jmax (0, x - 80), v.getY());
+            if (x > v.getRight() - 40 || x < v.getX() + ui::headerW)
+                viewport.setViewPosition (jmax (0, x - ui::headerW - 40), v.getY());
         }
 
         for (auto& r : rows) r->updateMeters();
@@ -5002,11 +5853,14 @@ private:
         if (statusTicks > 0 && --statusTicks == 0)
             statusLabel.setText ({}, dontSendNotification);
 
-        bPlay.setColour (TextButton::buttonColourId, engine.playing ? Colour (0xff2e9d4f) : Colour (0xff3a3a3a));
-        bRec.setColour (TextButton::buttonColourId, engine.recording ? Colour (0xffcc2222) : Colour (0xff3a3a3a));
-        bPlay.repaint();
-        bRec.repaint();
-        repaint (getWidth() - 190, 0, 190, ui::toolbarH);
+        bPlay.setToggleState (engine.playing.load(), dontSendNotification);
+        bRec.setToggleState (engine.recording.load(), dontSendNotification);
+        const float ml = engine.masterPeakL.load(), mr = engine.masterPeakR.load();
+        if (std::abs (ml - lastMasterL) > 0.002f || std::abs (mr - lastMasterR) > 0.002f)
+        {
+            lastMasterL = ml; lastMasterR = mr;
+            repaint (masterMeterBounds);
+        }
     }
 
     // ------------------------- Transporte ----------------------------------
@@ -5124,7 +5978,7 @@ private:
         dropOverlay.setInfo (std::move (items), addArea.getY() - viewport.getViewPositionY(),
                              ui::headerW - viewport.getViewPositionX()
                                  + (int) ((double) engine.startPos.load() / engine.sampleRate * pxPerSec),
-                             pxPerSec, -viewport.getViewPositionX());
+                             pxPerSec, 0);
         dropOverlay.setVisible (true);
         dropOverlay.toFront (false);
     }
@@ -5140,9 +5994,9 @@ private:
 
         // Un audio soltado ENCIMA de otro lo sustituye (ej. la voz afinada que sale del afinador reemplaza a la cruda)
         StringArray toImport = files;
-        if (target != nullptr)
+        const auto pv = viewport.getLocalPoint (this, Point<int> (x, y));
+        if (target != nullptr && pv.x >= ui::headerW)      // sobre la cabecera fija no se sustituye el audio que queda detrás
         {
-            const auto pv = viewport.getLocalPoint (this, Point<int> (x, y));
             const double secs = (double) (pv.x + viewport.getViewPositionX() - ui::headerW) / pxPerSec;
             const int64 smp = (int64) (secs * engine.sampleRate);
             for (int i = 0; i < toImport.size(); ++i)
@@ -5405,14 +6259,21 @@ private:
     LoopOverlay loopOverlay { engine, [this] { return pxPerSec; } };
     MarqueeOverlay marquee;
     Playhead playhead;
-    Viewport viewport;
+    TimelineViewport viewport;
     BottomBar bottomBar { engine };
     DropOverlay dropOverlay;
     bool wasPlaying = false;
 
-    TextButton bHome, bPlay, bStop, bRec, bAdd, bAddBus, bMixer, bImport, bZoomOut, bZoomIn, bAudio, bScan, bReport, bOpen, bSave;
-    TextButton bSelect, bHand, bCut, bLoop, bMasterFx, bExport, bTheme;
-    Label timeLabel, bpmLabel, gridLabel, statusLabel;
+    IconButton bHome { IconButton::rtz }, bRew { IconButton::rewind }, bFwd { IconButton::forward }, bEnd { IconButton::toEnd },
+               bStop { IconButton::stop }, bPlay { IconButton::play }, bRec { IconButton::record }, bLoop { IconButton::loop },
+               bSelect { IconButton::selector }, bHand { IconButton::grabber }, bCut { IconButton::scissors },
+               bZoomOut { IconButton::zoomOut }, bZoomIn { IconButton::zoomIn };
+    TextButton bMixer, bSlip, bSnap;
+    Label bpmLabel, gridLabel, statusLabel;
+    CounterDisplay counter;
+    MenuBarComponent menuBar;
+    TooltipWindow tooltips { this, 700 };
+    RulerBar ruler { engine };
     Slider master, bpmSlider;
     ComboBox gridBox;
 
@@ -5428,7 +6289,10 @@ private:
     int statusTicks = 0;
     int64 lastLoopS = -1, lastLoopE = -1;
     bool lastLoopOn = false;
-    Rectangle<int> masterMeterBounds;
+    Rectangle<int> masterMeterBounds, meterArea4, masterLabelArea;
+    std::vector<int> dividers;
+    int lastGridId = 4, lastPlayheadX = -1;
+    float lastMasterL = 0.0f, lastMasterR = 0.0f;
 
     std::unique_ptr<FileChooser> chooser;
     std::unique_ptr<ScanJob> scanJob;
