@@ -16,7 +16,7 @@ public:
     {
     public:
         explicit MainWindow (const String& name)
-            : DocumentWindow (name, Colour (0xff151515), DocumentWindow::allButtons)
+            : DocumentWindow (name, Theme::get().bg, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);
