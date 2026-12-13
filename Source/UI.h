@@ -3460,6 +3460,112 @@ private:
     std::vector<std::unique_ptr<Slot>> slots;
 };
 
+// Selector de búfer limitado a tamaños que el controlador realmente admite.
+// Nunca se inventan tamaños: si el dispositivo no ofrece 24 o 2048, se muestran
+// únicamente las opciones válidas dentro de ese intervalo.
+class AudioBufferSizeControl : public Component, private ChangeListener
+{
+public:
+    explicit AudioBufferSizeControl (AudioDeviceManager& m) : manager (m)
+    {
+        title.setText (T ("Búfer de audio"), dontSendNotification);
+        title.setFont (Font (FontOptions (13.0f, Font::bold)));
+        addAndMakeVisible (title);
+        sizes.setTextWhenNothingSelected (T ("Sin dispositivo de audio"));
+        sizes.onChange = [this]
+        {
+            if (updating) return;
+            const int selected = sizes.getSelectedId();
+            if (selected < 24 || selected > 2048) return;
+            auto setup = manager.getAudioDeviceSetup();
+            setup.bufferSize = selected;
+            const auto error = manager.setAudioDeviceSetup (setup, true);
+            if (error.isNotEmpty())
+                status.setText (T ("El controlador rechazó ese tamaño: ") + error, dontSendNotification);
+            else
+                status.setText (T ("Búfer aplicado: ") + String (selected) + T (" muestras"), dontSendNotification);
+            refresh();
+        };
+        addAndMakeVisible (sizes);
+        status.setFont (Font (FontOptions (11.0f)));
+        status.setColour (Label::textColourId, Theme::get().text);
+        addAndMakeVisible (status);
+        manager.addChangeListener (this);
+        refresh();
+    }
+
+    ~AudioBufferSizeControl() override { manager.removeChangeListener (this); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (10, 4);
+        auto top = r.removeFromTop (28);
+        title.setBounds (top.removeFromLeft (145));
+        sizes.setBounds (top);
+        status.setBounds (r.removeFromTop (18));
+    }
+
+    void paint (Graphics& g) override { g.fillAll (Theme::get().panel); }
+
+private:
+    void changeListenerCallback (ChangeBroadcaster*) override { refresh(); }
+
+    void refresh()
+    {
+        updating = true;
+        sizes.clear (dontSendNotification);
+        auto* device = manager.getCurrentAudioDevice();
+        if (device == nullptr)
+        {
+            status.setText (T ("Abre un dispositivo para consultar sus búferes compatibles."), dontSendNotification);
+            updating = false;
+            return;
+        }
+
+        for (const int value : device->getAvailableBufferSizes())
+            if (value >= 24 && value <= 2048)
+                sizes.addItem (String (value) + T (" muestras"), value);
+
+        const int current = device->getCurrentBufferSizeSamples();
+        if (sizes.indexOfItemId (current) >= 0)
+            sizes.setSelectedId (current, dontSendNotification);
+        else
+            sizes.setText (String (current) + T (" muestras (fuera del rango)"), dontSendNotification);
+
+        if (sizes.getNumItems() == 0)
+            status.setText (T ("Este controlador no ofrece tamaños entre 24 y 2048 muestras."), dontSendNotification);
+        else
+            status.setText (T ("Solo aparecen tamaños admitidos por el controlador (24–2048)."), dontSendNotification);
+        updating = false;
+    }
+
+    AudioDeviceManager& manager;
+    Label title, status;
+    ComboBox sizes;
+    bool updating = false;
+};
+
+class AudioSettingsPanel : public Component
+{
+public:
+    explicit AudioSettingsPanel (AudioDeviceManager& manager)
+        : bufferControl (manager), selector (manager, 0, 8, 0, 2, false, false, false, true)
+    {
+        addAndMakeVisible (bufferControl);
+        addAndMakeVisible (selector);
+    }
+
+    void resized() override
+    {
+        bufferControl.setBounds (8, 6, getWidth() - 16, 54);
+        selector.setBounds (0, 64, getWidth(), getHeight() - 64);
+    }
+
+private:
+    AudioBufferSizeControl bufferControl;
+    AudioDeviceSelectorComponent selector;
+};
+
 class MainComponent : public Component, public RowOwner, public FileDragAndDropTarget, private Timer
 {
 public:
@@ -5117,10 +5223,10 @@ private:
     // --------------------------- Audio -------------------------------------
     void showAudioSettings()
     {
-        auto* sel = new AudioDeviceSelectorComponent (engine.deviceManager, 0, 8, 0, 2, false, false, false, false);
+        auto* panel = new AudioSettingsPanel (engine.deviceManager);
         DialogWindow::LaunchOptions o;
-        o.content.setOwned (sel);
-        o.content->setSize (520, 460);
+        o.content.setOwned (panel);
+        o.content->setSize (540, 520);
         o.dialogTitle = T ("Configuración de audio (driver y tarjeta)");
         o.dialogBackgroundColour = Theme::get().panel;
         o.componentToCentreAround = this;
