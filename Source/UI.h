@@ -73,12 +73,12 @@ inline String T (const char* utf8) { return String::fromUTF8 (utf8); }
 // ---------------------------------------------------------------------------
 struct Theme
 {
-    Colour bg     { 0xff111111 };      // fondo general y de las zonas de trabajo
-    Colour panel  { 0xff2a2a2a };      // cabeceras de pista, paneles, menús
-    Colour button { 0xff3c4650 };      // botones y cuadros de selección
-    Colour accent { 0xffd08a2e };      // selección, botones encendidos, mando de sliders
-    Colour text   { 0xffe6e6e6 };      // texto
-    Colour clip   { 0xff2b5a85 };      // color de los audios (clips)
+    Colour bg     { 0xffedf1f5 };      // fondo general claro y limpio
+    Colour panel  { 0xfff8fafc };      // paneles y cabeceras
+    Colour button { 0xffdfe6ee };      // controles y botones
+    Colour accent { 0xff1677d2 };      // selección y controles activos
+    Colour text   { 0xff18212b };      // texto de alto contraste
+    Colour clip   { 0xff438bc5 };      // clips de audio
 
     static Theme& get() { static Theme t; return t; }
 
@@ -92,7 +92,8 @@ struct Theme
     {
         static const Preset list[] =
         {
-            { "Original",            0xff111111, 0xff2a2a2a, 0xff3c4650, 0xffd08a2e, 0xffe6e6e6, 0xff2b5a85 },
+            { "Claro profesional",  0xffedf1f5, 0xfff8fafc, 0xffdfe6ee, 0xff1677d2, 0xff18212b, 0xff438bc5 },
+            { "Oscuro premium",     0xff111820, 0xff202a35, 0xff344252, 0xff35a7e8, 0xffedf4fa, 0xff397eb7 },
             { "Oscuro azul",         0xff0d1117, 0xff1c2430, 0xff2d3b4e, 0xff3b9eff, 0xffe6edf3, 0xff2f6db5 },
             { "Verde estudio",       0xff0e1511, 0xff1e2b23, 0xff2f4a3a, 0xff3ddc84, 0xffe6f2ea, 0xff2f8a5b },
             { "Morado",              0xff130f1c, 0xff261d36, 0xff3d2f58, 0xffb478ff, 0xffeee6f8, 0xff6a45b0 },
@@ -154,7 +155,6 @@ struct Theme
         static std::vector<std::unique_ptr<LookAndFeel_V4>> keep;      // los estilos anteriores siguen vivos hasta cerrar
         auto lf = std::make_unique<LookAndFeel_V4>();
 
-        if (! isOriginal())
         {
             const Colour onAccent = accent.contrasting (1.0f);
             auto set = [&] (int id, Colour c) { lf->setColour (id, c); };
@@ -3466,6 +3466,8 @@ public:
     MainComponent()
     {
         setSize (1280, 720);
+        Theme::get().load();
+        Theme::get().apply();
 
         auto err = engine.start();
         if (err.isNotEmpty())
