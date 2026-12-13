@@ -2230,7 +2230,7 @@ public:
 
         setSize (820, 420);
         rebuild();
-        startTimerHz (20);
+        startTimerHz (12);
     }
 
     ~MixerPanel() override { stopTimer(); }
@@ -2365,7 +2365,7 @@ public:
 
         setSize (460, 340);
         rebuild();
-        startTimerHz (15);
+        startTimerHz (10);
     }
 
     ~FxChainPanel() override { stopTimer(); }
@@ -3699,7 +3699,7 @@ public:
 
         setWantsKeyboardFocus (true);
         layoutContent();
-        startTimerHz (30);
+        startTimerHz (20);
     }
 
     ~MainComponent() override
