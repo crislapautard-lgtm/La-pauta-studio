@@ -191,7 +191,7 @@ public:
     // Devuelve "" si todo bien, o el error del dispositivo.
     String start()
     {
-        auto err = deviceManager.initialiseWithDefaultDevices (8, 2);
+        auto err = deviceManager.initialiseWithDefaultDevices (2, 2);
         deviceManager.addAudioCallback (this);
         return err;
     }
@@ -664,7 +664,11 @@ public:
     {
         std::unique_ptr<AudioFormatReader> r (formats.createReaderFor (f));
         if (r == nullptr || r->lengthInSamples <= 0) return nullptr;
-        if (r->lengthInSamples * 8 > (int64) 400 * 1024 * 1024) return nullptr;   // tope 400 MB
+        // En equipos con 4 GB de RAM, limitar cada clip evita picos enormes
+        // durante la lectura y el remuestreo (que puede necesitar un segundo buffer).
+        // 192 MiB de audio estéreo float dejan margen para el sistema y la interfaz.
+        constexpr int64 maxClipBytes = 192LL * 1024 * 1024;
+        if (r->lengthInSamples > maxClipBytes / (2 * (int64) sizeof (float))) return nullptr;
 
         const int n = (int) r->lengthInSamples;
         AudioBuffer<float> src (2, n);
