@@ -12,7 +12,7 @@ namespace ui
     constexpr int headerW = 300;
     constexpr int rowH = 96;
     constexpr int rulerH = 28;
-    constexpr int toolbarH = 40;
+    constexpr int toolbarH = 44;
     constexpr int laneH = 72;       // alto de un carril de automatización
     constexpr int masterH = 64;     // alto de la cabecera de la fila Master
     constexpr int addH = 70;        // alto del botón "+" al final de las pistas
@@ -74,12 +74,12 @@ inline String T (const char* utf8) { return String::fromUTF8 (utf8); }
 struct Theme
 {
     // Paleta inicial inspirada en estaciones profesionales: grafito, grises neutros y azul de selección.
-    Colour bg     { 0xff202428 };      // fondo general grafito
-    Colour panel  { 0xff30363d };      // cabeceras y paneles
-    Colour button { 0xff414951 };      // controles y botones
-    Colour accent { 0xff3b91cf };      // selección azul tipo Pro Tools
-    Colour text   { 0xffe4e9ee };      // texto claro de alto contraste
-    Colour clip   { 0xff397eaa };      // clips de audio
+    Colour bg     { 0xff171a1f };      // grafito profundo
+    Colour panel  { 0xff22272e };      // superficies y cabeceras
+    Colour button { 0xff303841 };      // controles compactos
+    Colour accent { 0xff2587c7 };      // azul de selección profesional
+    Colour text   { 0xffe8edf2 };      // texto claro
+    Colour clip   { 0xff356f91 };      // clips azul acero
 
     static Theme& get() { static Theme t; return t; }
 
@@ -93,7 +93,7 @@ struct Theme
     {
         static const Preset list[] =
         {
-            { "Pro Tools Studio",   0xff202428, 0xff30363d, 0xff414951, 0xff3b91cf, 0xffe4e9ee, 0xff397eaa },
+            { "Pro Tools Studio",   0xff171a1f, 0xff22272e, 0xff303841, 0xff2587c7, 0xffe8edf2, 0xff356f91 },
             { "Claro profesional",  0xffedf1f5, 0xfff8fafc, 0xffdfe6ee, 0xff1677d2, 0xff18212b, 0xff438bc5 },
             { "Oscuro premium",     0xff111820, 0xff202a35, 0xff344252, 0xff35a7e8, 0xffedf4fa, 0xff397eb7 },
             { "Oscuro azul",         0xff0d1117, 0xff1c2430, 0xff2d3b4e, 0xff3b9eff, 0xffe6edf3, 0xff2f6db5 },
@@ -133,6 +133,12 @@ struct Theme
     {
         if (auto xml = parseXML (file()))
         {
+            if (xml->getIntAttribute ("version", 0) < 2)
+            {
+                setPreset (0);
+                save();
+                return;
+            }
             auto rd = [&] (const char* k, Colour& c) { if (xml->hasAttribute (k)) c = Colour ((uint32) xml->getStringAttribute (k).getHexValue64()); };
             rd ("bg", bg); rd ("panel", panel); rd ("button", button); rd ("accent", accent); rd ("text", text); rd ("clip", clip);
         }
@@ -141,6 +147,7 @@ struct Theme
     void save() const
     {
         XmlElement xml ("THEME");
+        xml.setAttribute ("version", 2);
         xml.setAttribute ("bg", String::toHexString ((int64) bg.getARGB()));
         xml.setAttribute ("panel", String::toHexString ((int64) panel.getARGB()));
         xml.setAttribute ("button", String::toHexString ((int64) button.getARGB()));
@@ -4387,48 +4394,50 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
-        auto bar1 = r.removeFromTop (ui::toolbarH).reduced (6, 5);   // fila 1: transporte y proyecto
-        auto bar2 = r.removeFromTop (ui::toolbarH).reduced (6, 5);   // fila 2: herramientas, tempo, rejilla
+        auto bar1 = r.removeFromTop (ui::toolbarH).reduced (7, 5);   // transporte y sesión
+        auto bar2 = r.removeFromTop (ui::toolbarH).reduced (7, 5);   // edición y navegación
         masterMeterBounds = {};
 
         for (auto* b : { &bHome, &bPlay, &bStop, &bRec })
         {
-            b->setBounds (bar1.removeFromLeft (56));
-            bar1.removeFromLeft (3);
+            b->setBounds (bar1.removeFromLeft (48));
+            bar1.removeFromLeft (4);
         }
-        bar1.removeFromLeft (8);
-        timeLabel.setBounds (bar1.removeFromLeft (130));
-        bar1.removeFromLeft (8);
+        bar1.removeFromLeft (7);
+        timeLabel.setBounds (bar1.removeFromLeft (116));
+        bar1.removeFromLeft (7);
 
         for (auto* b : { &bOpen, &bSave, &bExport, &bTheme, &bAudio, &bScan, &bReport })
         {
-            b->setBounds (bar1.removeFromLeft (b == &bScan ? 112 : 70));
+            const int w = b == &bScan ? 104 : (b == &bReport ? 82 : 66);
+            b->setBounds (bar1.removeFromLeft (w));
             bar1.removeFromLeft (3);
         }
 
-        masterMeterBounds = bar1.removeFromRight (40).reduced (0, 6);
-        master.setBounds (bar1.removeFromRight (130));
-        bMasterFx.setBounds (bar1.removeFromRight (84));
-        statusLabel.setBounds (bar1.reduced (8, 0));
+        masterMeterBounds = bar1.removeFromRight (38).reduced (0, 7);
+        master.setBounds (bar1.removeFromRight (112).reduced (0, 2));
+        bMasterFx.setBounds (bar1.removeFromRight (76));
+        statusLabel.setBounds (bar1.reduced (6, 0));
 
         for (auto* b : { &bSelect, &bHand, &bCut })
         {
-            b->setBounds (bar2.removeFromLeft (74));
+            b->setBounds (bar2.removeFromLeft (66));
             bar2.removeFromLeft (3);
         }
-        bar2.removeFromLeft (10);
-        bpmLabel.setBounds (bar2.removeFromLeft (36));
-        bpmSlider.setBounds (bar2.removeFromLeft (130));
-        bar2.removeFromLeft (10);
-        gridLabel.setBounds (bar2.removeFromLeft (52));
-        gridBox.setBounds (bar2.removeFromLeft (130));
+        bar2.removeFromLeft (7);
+        bpmLabel.setBounds (bar2.removeFromLeft (30));
+        bpmSlider.setBounds (bar2.removeFromLeft (112).reduced (0, 2));
         bar2.removeFromLeft (6);
-        bLoop.setBounds (bar2.removeFromLeft (60));
-        bar2.removeFromLeft (10);
+        gridLabel.setBounds (bar2.removeFromLeft (42));
+        gridBox.setBounds (bar2.removeFromLeft (108));
+        bar2.removeFromLeft (5);
+        bLoop.setBounds (bar2.removeFromLeft (54));
+        bar2.removeFromLeft (6);
 
         for (auto* b : { &bAdd, &bAddBus, &bMixer, &bImport, &bZoomOut, &bZoomIn })
         {
-            b->setBounds (bar2.removeFromLeft ((b == &bZoomOut || b == &bZoomIn) ? 34 : (b == &bAddBus ? 112 : 76)));
+            const int w = (b == &bZoomOut || b == &bZoomIn) ? 30 : (b == &bAddBus ? 98 : 68);
+            b->setBounds (bar2.removeFromLeft (w));
             bar2.removeFromLeft (3);
         }
 
@@ -4441,6 +4450,17 @@ public:
     void paint (Graphics& g) override
     {
         g.fillAll (Theme::get().bg);
+
+        auto toolbar = getLocalBounds().removeFromTop (ui::toolbarH * 2);
+        auto transport = toolbar.removeFromTop (ui::toolbarH);
+        g.setColour (Theme::get().panel);
+        g.fillRect (transport);
+        g.setColour (Theme::get().panel.brighter (0.055f));
+        g.fillRect (toolbar);
+        g.setColour (Theme::get().accent.withAlpha (0.85f));
+        g.fillRect (0, ui::toolbarH * 2 - 1, getWidth(), 1);
+        g.setColour (Colours::black.withAlpha (0.32f));
+        g.drawHorizontalLine (ui::toolbarH, 0.0f, (float) getWidth());
 
         if (! masterMeterBounds.isEmpty())
         {
