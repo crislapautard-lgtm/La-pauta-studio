@@ -650,7 +650,11 @@ public:
         c->audio = std::move (data);
         c->startSample = start;
         c->thumb = std::make_unique<AudioThumbnail> (256, formats, thumbCache);
-        auto hash = (int64) reinterpret_cast<std::uintptr_t> (c.get());
+        // No usar la dirección del Clip como clave: el asignador puede reutilizarla
+        // al grabar clips nuevos y AudioThumbnailCache devolvería una forma de onda
+        // vieja (o vacía). Cada clip recibe una clave única durante esta sesión.
+        static std::atomic<int64> nextThumbnailHash { 1 };
+        const int64 hash = nextThumbnailHash.fetch_add (1, std::memory_order_relaxed);
         c->thumb->setSource (&c->audio, sampleRate, hash);
         return c;
     }
