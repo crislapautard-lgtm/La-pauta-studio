@@ -73,12 +73,13 @@ inline String T (const char* utf8) { return String::fromUTF8 (utf8); }
 // ---------------------------------------------------------------------------
 struct Theme
 {
-    Colour bg     { 0xffedf1f5 };      // fondo general claro y limpio
-    Colour panel  { 0xfff8fafc };      // paneles y cabeceras
-    Colour button { 0xffdfe6ee };      // controles y botones
-    Colour accent { 0xff1677d2 };      // selección y controles activos
-    Colour text   { 0xff18212b };      // texto de alto contraste
-    Colour clip   { 0xff438bc5 };      // clips de audio
+    // Paleta inicial inspirada en estaciones profesionales: grafito, grises neutros y azul de selección.
+    Colour bg     { 0xff202428 };      // fondo general grafito
+    Colour panel  { 0xff30363d };      // cabeceras y paneles
+    Colour button { 0xff414951 };      // controles y botones
+    Colour accent { 0xff3b91cf };      // selección azul tipo Pro Tools
+    Colour text   { 0xffe4e9ee };      // texto claro de alto contraste
+    Colour clip   { 0xff397eaa };      // clips de audio
 
     static Theme& get() { static Theme t; return t; }
 
@@ -92,6 +93,7 @@ struct Theme
     {
         static const Preset list[] =
         {
+            { "Pro Tools Studio",   0xff202428, 0xff30363d, 0xff414951, 0xff3b91cf, 0xffe4e9ee, 0xff397eaa },
             { "Claro profesional",  0xffedf1f5, 0xfff8fafc, 0xffdfe6ee, 0xff1677d2, 0xff18212b, 0xff438bc5 },
             { "Oscuro premium",     0xff111820, 0xff202a35, 0xff344252, 0xff35a7e8, 0xffedf4fa, 0xff397eb7 },
             { "Oscuro azul",         0xff0d1117, 0xff1c2430, 0xff2d3b4e, 0xff3b9eff, 0xffe6edf3, 0xff2f6db5 },
@@ -3600,6 +3602,13 @@ public:
         mk (bExport, "Exportar", [this] { showExportDialog (false); });
         mk (bTheme, "Colores", [this] { showThemeDialog(); });
 
+        // Identidad visual del transporte: Play azul, Stop neutro y grabación roja.
+        bPlay.setColour (TextButton::buttonColourId, Colour (0xff245f87));
+        bPlay.setColour (TextButton::buttonOnColourId, Colour (0xff347eae));
+        bRec.setColour (TextButton::buttonColourId, Colour (0xff7e3030));
+        bRec.setColour (TextButton::buttonOnColourId, Colour (0xffc43d3d));
+        bStop.setColour (TextButton::buttonColourId, Colour (0xff343a40));
+
         // Herramientas: Selección / Mano / Cortar
         auto mkTool = [this] (TextButton& b, const String& text, int toolId)
         {
@@ -4545,6 +4554,11 @@ private:
         b.setButtonText (text);
         b.onClick = std::move (fn);
         b.setWantsKeyboardFocus (false);
+        // Botones planos y consistentes: estética de consola DAW profesional.
+        b.setColour (TextButton::buttonColourId, Theme::get().button);
+        b.setColour (TextButton::buttonOnColourId, Theme::get().accent);
+        b.setColour (TextButton::textColourOffId, Theme::get().text);
+        b.setColour (TextButton::textColourOnId, Colours::white);
         addAndMakeVisible (b);
     }
 
