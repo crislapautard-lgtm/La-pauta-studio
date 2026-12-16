@@ -130,6 +130,7 @@ struct Track
     std::vector<AudioPluginInstance*> fxOff;           // plugins apagados (bypass); solo se cambia con el lock del Engine
     EnvList envs;                                      // automatización de la pista y de sus plugins
     float lastGL = -1.0f, lastGR = -1.0f;              // solo hilo de audio: ganancias del bloque anterior (rampa)
+    float lastG = -1.0f;                               // solo hilo de audio: ganancia previa sin paneo (automatización PAN)
 
     std::atomic<float> gain { 1.0f }, pan { 0.0f }, peakL { 0.0f }, peakR { 0.0f };
     std::atomic<bool> mute { false }, solo { false }, armed { false };
@@ -2595,12 +2596,13 @@ public:
 
             float envGain = 1.0f, envPan = 0.0f;
             bool envMuted = false;
+            const Envelope* panEnvelope = nullptr;
             for (auto& e : t->envs)
             {
                 if (! e->hasEffect()) continue;
                 const float v = e->valueAt (pos);
                 if (e->target == envVolume)    envGain = envToGain (v);
-                else if (e->target == envPan)  envPan = v * 2.0f - 1.0f;
+                else if (e->target == envPan)  { envPan = v * 2.0f - 1.0f; panEnvelope = e.get(); }
                 else if (e->target == envMute) envMuted = v >= 0.5f;
             }
 
@@ -2625,14 +2627,43 @@ public:
 
             const bool silent = t->mute.load() || envMuted || (! bus && anySolo && ! t->solo.load());
             const float g = silent ? 0.0f : t->gain.load() * envGain;
-            const float pn = jlimit (-1.0f, 1.0f, t->pan.load() + envPan);
-            const float gl = g * (pn > 0 ? 1.0f - pn : 1.0f);
-            const float gr = g * (pn < 0 ? 1.0f + pn : 1.0f);
-            if (t->lastGL < 0.0f) { t->lastGL = gl; t->lastGR = gr; }
-            b.applyGainRamp (0, 0, n, t->lastGL, gl);       // rampa dentro del bloque: sin chasquidos
-            b.applyGainRamp (1, 0, n, t->lastGR, gr);
-            t->lastGL = gl;
-            t->lastGR = gr;
+            const float basePan = t->pan.load();
+
+            if (panEnvelope != nullptr)
+            {
+                // La envolvente PAN se evalúa en cada muestra: los puntos dibujados mueven
+                // el paneo durante la reproducción y el render offline, no solo al inicio del bloque.
+                if (t->lastG < 0.0f) t->lastG = g;
+                b.applyGainRamp (0, 0, n, t->lastG, g);
+                b.applyGainRamp (1, 0, n, t->lastG, g);
+
+                auto* left  = b.getWritePointer (0);
+                auto* right = b.getWritePointer (1);
+                for (int i = 0; i < n; ++i)
+                {
+                    const float automatedPan = panEnvelope->valueAt ((int64) pos + i) * 2.0f - 1.0f;
+                    const float pn = jlimit (-1.0f, 1.0f, basePan + automatedPan);
+                    left[i]  *= (pn > 0.0f ? 1.0f - pn : 1.0f);
+                    right[i] *= (pn < 0.0f ? 1.0f + pn : 1.0f);
+                }
+
+                const float endPan = jlimit (-1.0f, 1.0f, basePan + panEnvelope->valueAt ((int64) pos + jmax (0, n - 1)) * 2.0f - 1.0f);
+                t->lastGL = g * (endPan > 0.0f ? 1.0f - endPan : 1.0f);
+                t->lastGR = g * (endPan < 0.0f ? 1.0f + endPan : 1.0f);
+                t->lastG = g;
+            }
+            else
+            {
+                const float pn = jlimit (-1.0f, 1.0f, basePan + envPan);
+                const float gl = g * (pn > 0 ? 1.0f - pn : 1.0f);
+                const float gr = g * (pn < 0 ? 1.0f + pn : 1.0f);
+                if (t->lastGL < 0.0f) { t->lastGL = gl; t->lastGR = gr; }
+                b.applyGainRamp (0, 0, n, t->lastGL, gl);       // rampa dentro del bloque: sin chasquidos
+                b.applyGainRamp (1, 0, n, t->lastGR, gr);
+                t->lastGL = gl;
+                t->lastGR = gr;
+                t->lastG = g;
+            }
 
             t->peakL = jmax (b.getMagnitude (0, 0, n), t->peakL.load() * 0.85f);
             t->peakR = jmax (b.getMagnitude (1, 0, n), t->peakR.load() * 0.85f);
