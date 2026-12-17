@@ -2593,14 +2593,14 @@ public:
             // volumen, pan y mute actúan junto al fader (el fader sirve de ajuste fino, "trim").
             applyParamEnvelopes (t->envs, pos);
 
-            float envGain = 1.0f, envPan = 0.0f;
+            float envGain = 1.0f, panAuto = 0.0f;     // no llamarla envPan: taparía al tipo de envolvente
             bool envMuted = false;
             for (auto& e : t->envs)
             {
                 if (! e->hasEffect()) continue;
                 const float v = e->valueAt (pos);
                 if (e->target == envVolume)    envGain = envToGain (v);
-                else if (e->target == envPan)  envPan = v * 2.0f - 1.0f;
+                else if (e->target == envPan)  panAuto = v * 2.0f - 1.0f;
                 else if (e->target == envMute) envMuted = v >= 0.5f;
             }
 
@@ -2625,7 +2625,7 @@ public:
 
             const bool silent = t->mute.load() || envMuted || (! bus && anySolo && ! t->solo.load());
             const float g = silent ? 0.0f : t->gain.load() * envGain;
-            const float pn = jlimit (-1.0f, 1.0f, t->pan.load() + envPan);
+            const float pn = jlimit (-1.0f, 1.0f, t->pan.load() + panAuto);
             const float gl = g * (pn > 0 ? 1.0f - pn : 1.0f);
             const float gr = g * (pn < 0 ? 1.0f + pn : 1.0f);
             if (t->lastGL < 0.0f) { t->lastGL = gl; t->lastGR = gr; }
